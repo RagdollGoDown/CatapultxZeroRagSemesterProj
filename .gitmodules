@@ -1,0 +1,3 @@
+[submodule "src/third_party/catapult"]
+	path = src/third_party/catapult
+	url = https://github.com/MRandl/catapult-db.git
