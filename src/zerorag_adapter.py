@@ -1,0 +1,258 @@
+"""Small process adapter for running an installed ZeroRAG checkout.
+
+This project does not vendor ZeroRAG.  ``ZeroRagAdapter`` points at a local
+ZeroRAG source directory and invokes its existing scripts with the Python
+interpreter running this adapter.  The adapter deliberately keeps the
+ZeroRAG command surface explicit so benchmark runs can record the exact
+commands in a manifest.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Mapping, Sequence
+
+
+class ZeroRagAdapterError(RuntimeError):
+    """Raised when a ZeroRAG command cannot be prepared or completed."""
+
+
+@dataclass(frozen=True, slots=True)
+class CommandResult:
+    """Captured result of one ZeroRAG subprocess."""
+
+    command: tuple[str, ...]
+    returncode: int
+    stdout: str
+    stderr: str
+
+
+@dataclass(frozen=True, slots=True)
+class ZeroRagAdapter:
+    """Invoke preprocessing and experiment entry points from ZeroRAG.
+
+    ``zerorag_root`` should be the directory containing files such as
+    ``download_mind.py`` and ``experiments/run_simulation.py``.  By default,
+    commands use the interpreter running this adapter, which should be the
+    existing ZeroRAG conda environment.
+    """
+
+    zerorag_root: Path
+    python_executable: str = sys.executable
+    environment: Mapping[str, str] | None = None
+
+    def __post_init__(self) -> None:
+        root = Path(self.zerorag_root).expanduser().resolve()
+        if not root.is_dir():
+            raise ZeroRagAdapterError(f"ZeroRAG root does not exist: {root}")
+        object.__setattr__(self, "zerorag_root", root)
+
+    @classmethod
+    def from_environment(
+        cls,
+        *,
+        environment_variable: str = "ZERORAG_ROOT",
+        python_executable: str = sys.executable,
+        environment: Mapping[str, str] | None = None,
+    ) -> "ZeroRagAdapter":
+        """Build an adapter from ``ZERORAG_ROOT`` or raise a clear error."""
+
+        import os
+
+        root = os.environ.get(environment_variable)
+        if not root:
+            raise ZeroRagAdapterError(
+                f"{environment_variable} is not set; point it at the installed "
+                "ZeroRAG source directory"
+            )
+        return cls(
+            zerorag_root=Path(root),
+            python_executable=python_executable,
+            environment=environment,
+        )
+
+    def _script(self, relative_path: str) -> Path:
+        path = self.zerorag_root / relative_path
+        if not path.is_file():
+            raise ZeroRagAdapterError(f"ZeroRAG script does not exist: {path}")
+        return path
+
+    def _run(
+        self,
+        relative_script: str,
+        arguments: Sequence[str] = (),
+        *,
+        extra_environment: Mapping[str, str] | None = None,
+    ) -> CommandResult:
+        script = self._script(relative_script)
+        command = (self.python_executable, str(script), *map(str, arguments))
+        process_environment = dict(os.environ)
+        process_environment.update(self.environment or {})
+        process_environment.update(extra_environment or {})
+        result = subprocess.run(
+            command,
+            cwd=self.zerorag_root,
+            env=process_environment or None,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        result_data = CommandResult(
+            command=command,
+            returncode=result.returncode,
+            stdout=result.stdout,
+            stderr=result.stderr,
+        )
+        if result.returncode != 0:
+            raise ZeroRagAdapterError(
+                f"ZeroRAG command failed with exit code {result.returncode}: "
+                f"{' '.join(command)}\n{result.stderr.strip()}"
+            )
+        return result_data
+
+    def run_script(
+        self,
+        relative_script: str,
+        arguments: Sequence[str] = (),
+    ) -> CommandResult:
+        """Run any Python script below the ZeroRAG root."""
+
+        return self._run(relative_script, arguments)
+
+    def download_mind(
+        self,
+        *,
+        output_dir: Path | None = None,
+        accept_license: bool = False,
+        force: bool = False,
+    ) -> CommandResult:
+        """Download and extract the MIND train/dev source files."""
+
+        if not accept_license:
+            raise ZeroRagAdapterError(
+                "MIND license confirmation is required; pass accept_license=True"
+            )
+        arguments = ["--accept-license"]
+        if output_dir is not None:
+            arguments.extend(["--output-dir", str(output_dir)])
+        if force:
+            arguments.append("--force")
+        return self._run("download_mind.py", arguments)
+
+    def precompute_mind(
+        self,
+        *,
+        data_dir: Path | None = None,
+        random_seed: int = 42,
+    ) -> CommandResult:
+        """Build ZeroRAG-compatible MIND event and ownership artifacts."""
+
+        arguments = ["--random-seed", str(random_seed)]
+        if data_dir is not None:
+            arguments.extend(["--data-dir", str(data_dir)])
+        return self._run("precompute_mind.py", arguments)
+
+    def compute_mind_embeddings(
+        self,
+        *,
+        model: str = "sentence-transformers/all-mpnet-base-v2",
+        output_dir: Path | None = None,
+        searchable_only: bool = True,
+        batch_size: int = 64,
+        device: str | None = None,
+        limit_docs: int = 0,
+    ) -> CommandResult:
+        """Compute MIND query/document embeddings with ZeroRAG's embedder."""
+
+        arguments = [
+            "--dataset",
+            "mind",
+            "--model",
+            model,
+            "--batch-size",
+            str(batch_size),
+        ]
+        if output_dir is not None:
+            arguments.extend(["--output-dir", str(output_dir)])
+        if searchable_only:
+            arguments.append("--searchable-only")
+        if device is not None:
+            arguments.extend(["--device", device])
+        if limit_docs:
+            arguments.extend(["--limit-docs", str(limit_docs)])
+        return self._run("compute_embeddings.py", arguments)
+
+    def run_simulation(self, arguments: Sequence[str] = ()) -> CommandResult:
+        """Run ZeroRAG's main simulation entry point."""
+
+        return self._run("experiments/run_simulation.py", arguments)
+
+    def run_lsh_simulation(self, arguments: Sequence[str] = ()) -> CommandResult:
+        """Run the LSH simulation entry point."""
+
+        return self._run("experiments/run_lsh_simulation.py", arguments)
+
+    def run_semantica_simulation(
+        self,
+        arguments: Sequence[str] = (),
+    ) -> CommandResult:
+        """Run the Semantica simulation entry point."""
+
+        return self._run("experiments/run_semantica_simulation.py", arguments)
+
+    def plot_results(self, arguments: Sequence[str] = ()) -> CommandResult:
+        """Run ZeroRAG's existing result plotting entry point."""
+
+        return self._run("experiments/plot_results.py", arguments)
+
+    def source_fingerprint(self) -> str:
+        """Return a deterministic hash of tracked source-like files.
+
+        The installed directory has no Git commit to record.  This fingerprint
+        gives a benchmark manifest a stable identifier for the source snapshot.
+        """
+
+        digest = hashlib.sha256()
+        ignored_parts = {".git", "__pycache__"}
+        files = sorted(
+            path
+            for path in self.zerorag_root.rglob("*")
+            if path.is_file()
+            and not any(
+                part in ignored_parts
+                for part in path.relative_to(self.zerorag_root).parts
+            )
+            and path.suffix in {".py", ".toml", ".txt", ".json"}
+        )
+        for path in files:
+            relative = path.relative_to(self.zerorag_root).as_posix()
+            digest.update(relative.encode("utf-8"))
+            digest.update(b"\0")
+            digest.update(path.read_bytes())
+            digest.update(b"\0")
+        return digest.hexdigest()
+
+    def manifest_metadata(self) -> dict[str, object]:
+        """Return source metadata suitable for a benchmark run manifest."""
+
+        return {
+            "source": "local-installed-content",
+            "root": str(self.zerorag_root),
+            "python_executable": self.python_executable,
+            "source_sha256": self.source_fingerprint(),
+        }
+
+    def write_manifest_metadata(self, output_path: Path) -> None:
+        """Write adapter metadata without running any ZeroRAG command."""
+
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(
+            json.dumps(self.manifest_metadata(), indent=2) + "\n",
+            encoding="utf-8",
+        )
