@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import subprocess
+import threading
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -46,6 +47,7 @@ class ZeroRagAdapter:
     zerorag_root: Path
     python_executable: str = sys.executable
     environment: Mapping[str, str] | None = None
+    stream_output: bool = True
 
     def __post_init__(self) -> None:
         root = Path(self.zerorag_root).expanduser().resolve()
@@ -95,26 +97,76 @@ class ZeroRagAdapter:
         process_environment = dict(os.environ)
         process_environment.update(self.environment or {})
         process_environment.update(extra_environment or {})
-        result = subprocess.run(
-            command,
-            cwd=self.zerorag_root,
-            env=process_environment or None,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        result_data = CommandResult(
-            command=command,
-            returncode=result.returncode,
-            stdout=result.stdout,
-            stderr=result.stderr,
-        )
+        if self.stream_output:
+            result = self._run_streaming(command, process_environment)
+        else:
+            completed = subprocess.run(
+                command,
+                cwd=self.zerorag_root,
+                env=process_environment or None,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            result = CommandResult(
+                command=command,
+                returncode=completed.returncode,
+                stdout=completed.stdout,
+                stderr=completed.stderr,
+            )
         if result.returncode != 0:
             raise ZeroRagAdapterError(
                 f"ZeroRAG command failed with exit code {result.returncode}: "
                 f"{' '.join(command)}\n{result.stderr.strip()}"
             )
-        return result_data
+        return result
+
+    def _run_streaming(
+        self,
+        command: tuple[str, ...],
+        process_environment: Mapping[str, str],
+    ) -> CommandResult:
+        process = subprocess.Popen(
+            command,
+            cwd=self.zerorag_root,
+            env=dict(process_environment),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+        )
+        stdout_parts: list[str] = []
+        stderr_parts: list[str] = []
+
+        def forward(
+            stream,
+            parts: list[str],
+            output,
+        ) -> None:
+            for line in iter(stream.readline, ""):
+                parts.append(line)
+                print(line, end="", file=output, flush=True)
+            stream.close()
+
+        stdout_thread = threading.Thread(
+            target=forward,
+            args=(process.stdout, stdout_parts, sys.stdout),
+        )
+        stderr_thread = threading.Thread(
+            target=forward,
+            args=(process.stderr, stderr_parts, sys.stderr),
+        )
+        stdout_thread.start()
+        stderr_thread.start()
+        returncode = process.wait()
+        stdout_thread.join()
+        stderr_thread.join()
+        return CommandResult(
+            command=command,
+            returncode=returncode,
+            stdout="".join(stdout_parts),
+            stderr="".join(stderr_parts),
+        )
 
     def run_script(
         self,
@@ -256,3 +308,46 @@ class ZeroRagAdapter:
             json.dumps(self.manifest_metadata(), indent=2) + "\n",
             encoding="utf-8",
         )
+
+    def download_aol(
+            self,
+            *,
+            record_id: str | None = None,
+            output_dir: Path,
+            include_letor: bool = False,
+    )-> CommandResult:
+        """Download AOL data from Zenodo using ZeroRAG's download_data.py."""
+
+        arguments = []
+        if record_id is not None:
+            arguments.extend(["--record-id", str(record_id)])
+        
+        arguments.extend(["--output-dir", str(output_dir)])
+        
+        if include_letor:
+            arguments.append("--include-letor")
+        return self._run("download_data.py", arguments)
+
+    def precompute_aol(
+            self,
+            *,
+            data_dir: Path,
+            json_summary_path: Path | None = None,
+    ) -> CommandResult:
+        """Build ZeroRAG-compatible AOL event and ownership artifacts."""
+
+        input_path = data_dir / "metadata.csv"
+        output_path = data_dir / "chronological_searchable_queries.csv.gz"
+        arguments = ["--input", str(input_path), "--output", str(output_path)]
+        if json_summary_path is not None:
+            arguments.extend(["--summary-json", str(json_summary_path)])
+
+        return self._run("precompute_searchable.py", arguments)
+
+    def run_aol_simulation(
+            self,
+            arguments: Sequence[str] = (),
+    ) -> CommandResult:
+        """Run the AOL simulation entry point."""
+
+        return self._run("experiments/run_simulation.py", arguments)
