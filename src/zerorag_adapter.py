@@ -210,6 +210,49 @@ class ZeroRagAdapter:
             arguments.extend(["--data-dir", str(data_dir)])
         return self._run("precompute_mind.py", arguments)
 
+    def compute_embeddings(
+        self,
+        *,
+        dataset: str = "aol",
+        metadata: Path | None = None,
+        searchable_queries: Path | None = None,
+        model: str = "sentence-transformers/all-mpnet-base-v2",
+        output_dir: Path | None = None,
+        searchable_only: bool = True,
+        batch_size: int = 64,
+        device: str | None = None,
+        doc_dataset: str | None = None,
+        all_docs: bool = False,
+        limit_docs: int = 0,
+    ) -> CommandResult:
+        """Compute query/document embeddings with ZeroRAG's embedder."""
+
+        arguments = [
+            "--dataset",
+            dataset,
+            "--model",
+            model,
+            "--batch-size",
+            str(batch_size),
+        ]
+        if metadata is not None:
+            arguments.extend(["--metadata", str(metadata)])
+        if searchable_queries is not None:
+            arguments.extend(["--searchable-queries", str(searchable_queries)])
+        if output_dir is not None:
+            arguments.extend(["--output-dir", str(output_dir)])
+        if searchable_only:
+            arguments.append("--searchable-only")
+        if device is not None:
+            arguments.extend(["--device", device])
+        if doc_dataset is not None:
+            arguments.extend(["--doc-dataset", doc_dataset])
+        if all_docs:
+            arguments.append("--all-docs")
+        if limit_docs:
+            arguments.extend(["--limit-docs", str(limit_docs)])
+        return self._run("compute_embeddings.py", arguments)
+
     def compute_mind_embeddings(
         self,
         *,
@@ -222,23 +265,15 @@ class ZeroRagAdapter:
     ) -> CommandResult:
         """Compute MIND query/document embeddings with ZeroRAG's embedder."""
 
-        arguments = [
-            "--dataset",
-            "mind",
-            "--model",
-            model,
-            "--batch-size",
-            str(batch_size),
-        ]
-        if output_dir is not None:
-            arguments.extend(["--output-dir", str(output_dir)])
-        if searchable_only:
-            arguments.append("--searchable-only")
-        if device is not None:
-            arguments.extend(["--device", device])
-        if limit_docs:
-            arguments.extend(["--limit-docs", str(limit_docs)])
-        return self._run("compute_embeddings.py", arguments)
+        return self.compute_embeddings(
+            dataset="mind",
+            model=model,
+            output_dir=output_dir,
+            searchable_only=searchable_only,
+            batch_size=batch_size,
+            device=device,
+            limit_docs=limit_docs,
+        )
 
     def run_simulation(self, arguments: Sequence[str] = ()) -> CommandResult:
         """Run ZeroRAG's main simulation entry point."""
