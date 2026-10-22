@@ -275,6 +275,51 @@ class ZeroRagAdapter:
             limit_docs=limit_docs,
         )
 
+    def precompute_synthetic(
+        self,
+        *,
+        output_dir: Path,
+        topics: int | None = None,
+        docs_per_topic: int | None = None,
+        users: int | None = None,
+        queries_per_user: int | None = None,
+        embedding_dim: int | None = None,
+        dirichlet_alpha: float | None = None,
+        sigma: float | None = None,
+        skip_sigma_sweep: bool = False,
+        calibration_query_count: int | None = None,
+        random_seed: int | None = None,
+        min_target_count: int | None = None,
+    ) -> CommandResult:
+        """Generate a synthetic embedding-space dataset with its manifest.
+
+        No text or embedding model is involved, so this is the cheapest way to
+        produce simulator-ready artifacts.  Unset options keep the script's
+        defaults.
+        """
+
+        if skip_sigma_sweep and sigma is None:
+            raise ZeroRagAdapterError("sigma is required when skip_sigma_sweep is set")
+        arguments = ["--output-dir", str(output_dir)]
+        options = {
+            "--topics": topics,
+            "--docs-per-topic": docs_per_topic,
+            "--users": users,
+            "--queries-per-user": queries_per_user,
+            "--embedding-dim": embedding_dim,
+            "--dirichlet-alpha": dirichlet_alpha,
+            "--sigma": sigma,
+            "--calibration-query-count": calibration_query_count,
+            "--random-seed": random_seed,
+            "--min-target-count": min_target_count,
+        }
+        for flag, value in options.items():
+            if value is not None:
+                arguments.extend([flag, str(value)])
+        if skip_sigma_sweep:
+            arguments.append("--skip-sigma-sweep")
+        return self._run("precompute_synthetic.py", arguments)
+
     def run_simulation(self, arguments: Sequence[str] = ()) -> CommandResult:
         """Run ZeroRAG's main simulation entry point."""
 
