@@ -1,6 +1,7 @@
 [submodule "src/third_party/catapult"]
 	path = src/third_party/catapult
-	url = https://github.com/MRandl/catapult-db.git
+	url = https://github.com/RagdollGoDown/catapult-db.git
+	branch = semesterprojandre
 [submodule "src/third_party/ZeroRAG-System-Simulation-Andre"]
 	path = src/third_party/ZeroRAG-System-Simulation-Andre
 	url = https://github.com/RagdollGoDown/ZeroRAG-System-Simulation-Andre.git
