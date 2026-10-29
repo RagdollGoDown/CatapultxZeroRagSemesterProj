@@ -53,6 +53,11 @@ ENV PATH="/home/${USER_NAME}/.cargo/bin:${PATH}"
 
 ENV ZERORAG_SCRATCH_ROOT="/mnt/nfs/home/${USER_NAME}/ZeroRAG-data"
 
+# $HOME is wiped on restart, so the conda env and model/pip caches live on the NFS volume
+ENV HF_HOME="/mnt/nfs/home/${USER_NAME}/.cache/huggingface"
+ENV PIP_CACHE_DIR="/mnt/nfs/home/${USER_NAME}/.cache/pip"
+RUN echo '[ -f /mnt/nfs/home/$USER/miniforge3/bin/activate ] && source /mnt/nfs/home/$USER/miniforge3/bin/activate catazero' >> ~/.bashrc
+
 # tini as PID 1 forwards stop signals and reaps leftover processes
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["sleep", "infinity"]
