@@ -228,6 +228,7 @@ class ZeroRagAdapter:
         doc_dataset: str | None = None,
         all_docs: bool = False,
         limit_docs: int = 0,
+        amazon_category: str | None = None,
     ) -> CommandResult:
         """Compute query/document embeddings with ZeroRAG's embedder."""
 
@@ -255,7 +256,89 @@ class ZeroRagAdapter:
             arguments.append("--all-docs")
         if limit_docs:
             arguments.extend(["--limit-docs", str(limit_docs)])
+        if amazon_category is not None:
+            arguments.extend(["--amazon-category", amazon_category])
         return self._run("compute_embeddings.py", arguments)
+
+    def download_amazon(
+        self,
+        *,
+        category: str = "electronics",
+        output_dir: Path | None = None,
+        force: bool = False,
+    ) -> CommandResult:
+        """Download the Amazon Product Search benchmark and SNAP metadata."""
+
+        arguments = ["--category", category]
+        if output_dir is not None:
+            arguments.extend(["--output-dir", str(output_dir)])
+        if force:
+            arguments.append("--force")
+        return self._run("download_amazon.py", arguments)
+
+    def precompute_amazon(
+        self,
+        *,
+        category: str = "electronics",
+        data_dir: Path | None = None,
+        random_seed: int = 42,
+    ) -> CommandResult:
+        """Build ZeroRAG-compatible Amazon event and ownership artifacts."""
+
+        arguments = ["--category", category, "--random-seed", str(random_seed)]
+        if data_dir is not None:
+            arguments.extend(["--data-dir", str(data_dir)])
+        return self._run("precompute_amazon.py", arguments)
+
+    def pubmedqa_full_retrieval(
+        self,
+        *,
+        hf_root: Path,
+        output_dir: Path,
+        stage: str = "all",
+        device: str = "auto",
+    ) -> CommandResult:
+        """Embed the full PubMedQA corpus and score exact nearest-doc retrieval.
+
+        ``hf_root`` holds one ``save_to_disk`` directory per PubMedQA config.
+        The ``evaluate`` stage gives the centralized retrieval reference.
+        """
+
+        arguments = [
+            "--stage", stage,
+            "--data-root", str(hf_root),
+            "--output-dir", str(output_dir),
+            "--device", device,
+            "--retrieval-device", device,
+        ]
+        return self._run("scripts/pubmedqa_embed_full_retrieval.py", arguments)
+
+    def precompute_pubmedqa_original_all_mesh(
+        self,
+        *,
+        hf_root: Path,
+        source_full_dir: Path,
+        output_dir: Path,
+        peers: int = 50_000,
+        queries_per_peer: int = 30,
+        alpha: float = 0.00007,
+        random_seed: int = 42,
+    ) -> CommandResult:
+        """Assign PubMedQA documents to peers by MeSH topic, original questions only.
+
+        This is the variant without GPT rephrasings, so it needs no API key.
+        """
+
+        arguments = [
+            "--hf-root", str(hf_root),
+            "--source-full-dir", str(source_full_dir),
+            "--output-dir", str(output_dir),
+            "--peers", str(peers),
+            "--queries-per-peer", str(queries_per_peer),
+            "--alpha", str(alpha),
+            "--random-seed", str(random_seed),
+        ]
+        return self._run("precompute_pubmedqa_original_all_mesh.py", arguments)
 
     def compute_mind_embeddings(
         self,
