@@ -378,6 +378,7 @@ class ZeroRagAdapter:
         calibration_query_count: int | None = None,
         random_seed: int | None = None,
         min_target_count: int | None = None,
+        relevant_top_k: int | None = None,
     ) -> CommandResult:
         """Generate a synthetic embedding-space dataset with its manifest.
 
@@ -388,6 +389,9 @@ class ZeroRagAdapter:
         ``sigma_sweep`` lists the candidate sigmas the calibration sweep tries.
         The script's default candidates suit 768-dim embeddings; smaller
         ``embedding_dim`` needs larger sigmas for topics to overlap.
+
+        ``relevant_top_k`` sets how many exact nearest docs (owned by another
+        peer) are written per query as recall ground truth; 0 disables it.
         """
 
         if skip_sigma_sweep and sigma is None:
@@ -404,6 +408,7 @@ class ZeroRagAdapter:
             "--calibration-query-count": calibration_query_count,
             "--random-seed": random_seed,
             "--min-target-count": min_target_count,
+            "--relevant-top-k": relevant_top_k,
         }
         for flag, value in options.items():
             if value is not None:
