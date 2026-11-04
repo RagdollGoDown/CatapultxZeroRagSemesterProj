@@ -3,10 +3,10 @@
 #
 #   ./submit-simulation.sh <setup> [random_seed]
 #
-# setup: 1_baseline | 2_local_catapult | 3_bucket_routing | 4_start_keys
+# setup: 1_baseline | 2_local_catapult | 3_bucket_routing | 4_start_keys | 5_baseline_vamana
 # random_seed defaults to 42.
 #
-# The arguments match the "Simulations: the 4 setups" cells in src/lab.ipynb, and
+# The arguments match the "Simulations: the 5 setups" cells in src/lab.ipynb, and
 # results land in the same folder (results/<sample>/<setup>/seed<N>). Every run reads
 # the full shuffled trace (metadata_shuffled_all_seed<TRACE_SEED>.csv.gz), which must
 # already exist on the PVC, and keeps its first MAX_EVENTS events.
@@ -53,8 +53,10 @@ case "${SETUP}" in
             --document-index vamana --routed-query-memory linear
             --start-key-cache catapult_buckets
         ) ;;
+    5_baseline_vamana)
+        SETUP_ARGUMENTS=(--document-index vamana --routed-query-memory linear) ;;
     *)
-        echo "unknown setup '${SETUP}' (expected 1_baseline, 2_local_catapult, 3_bucket_routing or 4_start_keys)" >&2
+        echo "unknown setup '${SETUP}' (expected 1_baseline, 2_local_catapult, 3_bucket_routing, 4_start_keys or 5_baseline_vamana)" >&2
         exit 1 ;;
 esac
 
