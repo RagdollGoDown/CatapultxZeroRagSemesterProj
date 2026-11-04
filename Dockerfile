@@ -51,6 +51,7 @@ RUN ~/.vscode-server/bin/default_version/bin/code-server \
 RUN curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile default --component rust-src
 ENV PATH="/home/${USER_NAME}/.cargo/bin:${PATH}"
 
+ENV ZERORAG_ROOT="/mnt/nfs/home/${USER_NAME}/CatapultxZeroRagSemesterProj/src/third_party/ZeroRAG-System-Simulation-Andre"
 ENV ZERORAG_SCRATCH_ROOT="/mnt/nfs/home/${USER_NAME}/ZeroRAG-data"
 
 # $HOME is wiped on restart, so the conda env and model/pip caches live on the NFS volume
