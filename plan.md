@@ -73,8 +73,10 @@ points, so B's graph search starts near the answer.
 A learns them from B's past answers. Each peer keeps its own start-key cache, a
 `PairEngineStarter`:
 
-- **Recording:** when B answers A's query `q` with its top-k doc ids, A hashes
-  `q` (not the docs) to a bucket and stores one `(B, doc)` pair per returned doc.
+- **Recording:** when A's search for `q` is over, A hashes `q` (not the docs)
+  to a bucket and stores one `(B, doc)` pair for each doc of the query's final
+  top-k, B being the peer whose local search returned it. (Until 2026-11-04 A
+  recorded every peer's top-k after each hop; see step 4c.)
 - **Lookup:** for a new query `q'` to B, A reads the bucket of `q'` and sends the
   docs paired with B as `start_keys`.
 
@@ -99,23 +101,68 @@ exact id check (`target_doc_id in owned_docs`) and no search happens.
 
    *Written 2026-11-02, uncommitted.*
 2. **Network wiring.** Config `local_hit_mode {id, search}` and
-   `local_search_k` (default 10). `_query_peer` gets two hooks, both `None` by
-   default:
-   - `start_key_provider(origin, peer, query)` supplies the start keys.
-   - `on_search_response(origin, peer, query, searched_doc_ids)` receives the
-     results.
+   `local_search_k` (default 10). A `StartKeyCache` Protocol in `peer.py`
+   (`start_keys(query, peer_id)`, `record(query, peer_id, doc_ids)`) and a
+   `Peer.start_key_cache` field, `None` by default, following the
+   `routed_query_memory` pattern. In search mode `_query_peer` asks the
+   originating peer's cache for start keys and records the results in it.
+   Neither happens when the origin queries itself.
 
    Search mode runs sequentially only, matching `vamana_catapults`. It must
    reject id-only random-walk probes (`add_owned_doc_id`), which have no
    vectors to search.
-3. **Start-key cache class.** One instance per originating peer, wrapping
-   `PairEngineStarter`, with `record(query, peer_id, doc_ids)`,
-   `start_keys(query, peer_id)` and the doc-id-to-int table. It records the
+
+   *Written 2026-11-02, uncommitted.*
+3. **Start-key cache class.** Implements `StartKeyCache` by wrapping
+   `PairEngineStarter`, with the doc-id-to-int table; built per peer by a
+   `_new_start_key_cache()` factory in `network.py`. It records the
    final top-k of each remote search; the number recorded is its own parameter
    (default `local_search_k`) so top-1 or top-3 can be tested.
+
+   *Written 2026-11-02, uncommitted.* `src/catapult_start_key_cache.py`
+   (`CatapultStartKeyCache`); config `start_key_cache {none, catapult_buckets}`,
+   `start_key_num_hash=8`, `start_key_bucket_capacity=100`,
+   `start_key_record_k=None`; LSH seed shared with `catapult_lsh_seed`. Doc ids
+   map to rows of the shared doc lookup (`EmbeddingLookup.index_of`/`key_at`),
+   so there is no per-peer id table. Every start key in the bucket for the
+   queried peer is sent, with no cap; each costs the receiver one distance.
 4. **CLI and run manifest.** `--local-hit-mode`, `--local-search-k`, and cache
    on/off, `num_hash`, `bucket_capacity` and record count, all written to
    `run_manifest.json`.
+
+   *Written 2026-11-02, uncommitted.* Flags `--local-hit-mode`,
+   `--local-search-k`, `--start-key-cache`, `--start-key-num-hash`,
+   `--start-key-bucket-capacity`, `--start-key-record-k`. The lab adapter
+   passes them through as plain arguments. `synthetic_tiny` cannot show any
+   difference (at most 10 docs per peer, all below the 64-doc graph threshold);
+   use `synthetic_medium` (130+ docs per peer) or larger.
+4b. **Cap on start keys, and the graph beam width as a flag.**
+   `--start-key-max-keys` (default: the record count, i.e. one query's
+   results since 4c) sends only the most recently recorded keys. `--graph-beam-width`
+   (default 8: in Catapult's own tests, a larger beam stops improving results
+   at about 8. It was a hardcoded 32 before, so earlier vamana runs used 32) sets `CatapultGraphDocumentIndex.search_beam_width`. The
+   class's own default stays 32 for direct use and its tests. Top-k hop searches use
+   `max(beam_width, local_search_k)`, so a beam below `local_search_k` only
+   affects neighbor lookups. *Written 2026-11-02, uncommitted.*
+
+   First `synthetic_medium` runs (vamana, beam 32, 44,474 queries, all
+   successful, 2.216 cycles in each): local comparisons per query were 137.0
+   (id), 1349.8 (search) and 1349.1 (search + cache).
+4c. **Record only the final results.** Recording every hop's top-10 put about
+   190 pairs per query into the query's bucket (capacity 100), so each query
+   evicted the older queries in that bucket and filled it with docs from peers
+   that returned nothing relevant. Now a hop's response also carries
+   `searched_doc_similarities`, aligned with `searched_doc_ids` (a real
+   response would carry the scores too, so the querier can merge answers). The routing
+   loops, which see every response, merge them into
+   `SearchResult.ranked_results` (`rank_search_hits`: closest first, a doc
+   returned by several peers keeps its closest copy), so every search returns
+   an explicit final ranking. After the search `process_event` calls
+   `record(query, search_result.ranked_results)` once; the cache keeps the
+   first `record_k`. `StartKeyCache.record` changed accordingly.
+   *Written 2026-11-04, uncommitted.* On 300 and 3,000 events (`vamana`, beam
+   8) it gives the same recall and comparisons as per-hop recording (3,000
+   events: 7,786 vs. 7,789 local comparisons per query).
 5. **Experiments** (below).
 
 ### Possible later extension
@@ -126,6 +173,49 @@ it stays separate until the start-key effect alone is measured.
 
 ## Experiments
 
+- **Dataset: `synthetic_large`** (generated 2026-11-03): 10 topics × 4,000
+  docs (28,262 retained), 100 peers × 1,500 queries (142,751 events, 141,786
+  searchable), dim 128, σ = 0.25 (sweep), seed 42. Every peer holds 1,070–1,287
+  docs (median 1,138), so the graph is on everywhere and near the size where it
+  beats a scan. `relevant_doc_ids_by_qid.json.gz` holds each query's exact
+  top-10 among docs owned by a peer other than the querier (new
+  `--relevant-top-k` in `precompute_synthetic.py`, from the written float16
+  embeddings); the target is rank 1 for 99.93% of searchable queries.
+- **Recall:** report both *network recall@k* (search results vs. that
+  ground truth) and *local recall@k* per hop (graph top-k vs. an exact scan of
+  the peer's docs, not counted as cost), so ANN error is separated from
+  routing.
+  - Network recall@10: *written 2026-11-03, uncommitted.* Runs use
+    `--retrieval-mode multi_relevant --relevant-docs-by-qid
+    <synthetic_large>/relevant_doc_ids_by_qid.json.gz`, which
+    `run_simulation.py` now accepts for synthetic seeded runs (was
+    Amazon-only; `MULTI_RELEVANT_DATASETS`). A doc counts once some hop's
+    local top-10 returns it; `overall_retrieval_recall` = retrieved /
+    available. This equals |final top-10 ∩ ground truth|: a ground-truth doc
+    beats every non-ground-truth doc, so if any hop returns it, it stays in
+    the querier's best 10. 300-event smoke run, exact local search: recall@10
+    0.984, 22.2 peers contacted per query.
+  - Local recall@k per hop: not wired yet.
+- **Stop rule: full budget.** Searches use the whole contact budget instead of
+  stopping when the target is found, as in the paper's Algorithm 1 (`while F ≠
+  ∅ and |Q| < C`, cost quoted as 50 messages per query). The stop-on-found
+  rule is a simulator choice (upstream README) that the paper does not
+  justify. Multi-relevant searches never stop early, so the recall runs
+  already use the full budget. For single-target runs: *written 2026-11-03,
+  uncommitted,* `--search-budget {until_found, full}` (config
+  `search_budget`, default `until_found`, in the manifest) for best-first,
+  fanout, random walk and the epoch-parallel path. With `full` a found search
+  ends `exhausted`/`cap` with result `+`, and the first peer that held the
+  target is still the one connected to. `requests_until_first_relevant` is now
+  logged for single-target searches too.
+- **Trace order:** the synthetic generator writes the trace ordered by user
+  (without drift, `global_order` is the identity), so a prefix covers only a
+  few peers and caches see one peer's queries back to back. The lab shuffles
+  it into `metadata_shuffled_<n>_seed<s>.csv.gz`; fixing the generator is
+  still open.
+- **Overlay update in multi-relevant mode:** the querier connects to the peer
+  that returned the most relevant docs, not to the peer holding the
+  best-scoring doc of the final top-k as in Algorithm 1. Left as is for now.
 - **Fair comparison:** with `local_hit_mode=search` a hit means "the search
   found it", not "the peer owns it", so every variant compared with variant 4
   must also run in search mode.
@@ -149,11 +239,13 @@ it stays separate until the start-key effect alone is measured.
 
 ## Known issues and limits
 
-- **Seen neighbours are re-scored:** Catapult's `beam_search_collecting`
-  recomputes distances to neighbours it has already seen (DiskANN keeps a seen
-  set), so `dists_computed` is about 750–1200 per search whatever the graph
-  size. The graph only beats brute force above about 1000 docs per peer. Not
-  fixed.
+- **Seen neighbours were re-scored:** Catapult's `beam_search_collecting`
+  recomputed distances to neighbours it had already seen (DiskANN keeps a seen
+  set). *Fixed 2026-11-03, uncommitted* (catapult `semesterprojandre`): each
+  node is scored at most once per search, with unchanged results. On
+  `synthetic_large` peers this cuts distances per search by 22–24% at beam
+  8–10, 44% at beam 32, and 39% per doc at build; numbers and the upstream
+  QPS trade-off are in `reminders.md` for the paper.
 - **Build cost is not counted:** graph build and update comparisons
   (`update_stats`) are not added to the run's counts yet; only search
   `dists_computed` is. This must be counted before the final comparison.
