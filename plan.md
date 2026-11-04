@@ -35,6 +35,7 @@ measures.
 | 2 | Local Catapult: each peer's docs in a Vamana graph | `--document-index vamana` (no catapults) or `vamana_catapults` | done |
 | 3 | Bucket routing: Catapult LSH buckets replace the routed-query memory | `--routed-query-memory catapult_buckets` | done |
 | 4 | Sender-side starting points: the querying peer sends start keys with each query | not wired yet | in progress |
+| 5 | Baseline with local Vamana document index and linear routed-query memory | `--document-index vamana --routed-query-memory linear` | ready |
 
 Variants combine: 4 needs a graph document index (2), and can run with either
 routed-query memory (1 or 3).
