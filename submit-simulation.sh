@@ -89,6 +89,7 @@ COMMAND=(
     --local-search-k 10
     --max-cycles 50
     --graph-beam-width 8
+    --metrics-window 500
     "${SETUP_ARGUMENTS[@]}"
 )
 
