@@ -282,12 +282,19 @@ class ZeroRagAdapter:
         category: str = "electronics",
         data_dir: Path | None = None,
         random_seed: int = 42,
+        aggregate_peers: int | None = None,
     ) -> CommandResult:
-        """Build ZeroRAG-compatible Amazon event and ownership artifacts."""
+        """Build ZeroRAG-compatible Amazon event and ownership artifacts.
+
+        ``aggregate_peers`` deterministically pools reviewer peers into a
+        smaller aggregate topology and writes it below the source data dir.
+        """
 
         arguments = ["--category", category, "--random-seed", str(random_seed)]
         if data_dir is not None:
             arguments.extend(["--data-dir", str(data_dir)])
+        if aggregate_peers is not None:
+            arguments.extend(["--aggregate-peers", str(aggregate_peers)])
         return self._run("precompute_amazon.py", arguments)
 
     def pubmedqa_full_retrieval(
