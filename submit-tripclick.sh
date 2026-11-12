@@ -54,7 +54,9 @@ case "${EXPERIMENT}" in
     exp2) EXPERIMENT_ARGUMENTS=(--routed-query-memory linear --max-routed-queries 1000) ;;
 esac
 DATA_DIR="${NFS_HOME}/ZeroRAG-data/data/tripclick_2m_${EXPERIMENT}"
-if [ ! -f "${DATA_DIR}/tripclick_precompute_summary.json" ]; then
+# Checked only where the NFS share is mounted; a submit machine without it relies
+# on the job itself failing if the precompute is missing.
+if [ -d "${NFS_HOME}" ] && [ ! -f "${DATA_DIR}/tripclick_precompute_summary.json" ]; then
     echo "no TripClick precompute in ${DATA_DIR} (see tripclick_datasets.md)" >&2
     exit 1
 fi
