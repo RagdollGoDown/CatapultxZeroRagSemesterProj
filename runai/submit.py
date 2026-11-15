@@ -189,11 +189,9 @@ def amazon(paths: Paths, options: Options) -> Dataset:
             "--embedding-manifest", f"{category_dir}/embeddings/manifest.json",
             "--seeded-peer-docs", f"{data_dir}/peer_future_doc_ids.json.gz",
             "--relevant-docs-by-qid", f"{data_dir}/relevant_doc_ids_by_qid.json.gz",
+            "--metrics-window", "500",
         ],
-        setups={
-            **synthetic_setups,
-            "2_local_catapult": ["--document-index", "vamana", "--routed-query-memory", "linear"],
-        },
+        setups=synthetic_setups,
         sample_name="",
         max_events=0 if options.max_events is None else options.max_events,
         cpu="1", cpu_limit="2", memory="8G", memory_limit="16G",
