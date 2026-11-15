@@ -24,6 +24,7 @@ runai/submit.py amazon all --dry-run                    # print the runai comman
 One job per (setup, seed); results go to
 `<data_dir>/results/[<sample>/]<setup>/seed<N>`. Resources default per dataset
 and can be overridden with `--cpu`, `--cpu-limit`, `--memory`, `--memory-limit`.
+`--metrics-window` (default 1000) sets the rolling-metrics window for every dataset.
 
 | dataset          | data                                                  | setups |
 |------------------|-------------------------------------------------------|--------|

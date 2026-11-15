@@ -126,6 +126,8 @@ class Dataset:
     environment: dict[str, str] = field(default_factory=dict)
     required_file: str | None = None  # checked before submitting, when NFS is mounted
 
+    metrics_window: int = 1000  # set from the CLI / submit(), same for every dataset
+
     def output_dir(self, setup: str, seed: int) -> str:
         sample = f"{self.sample_name}/" if self.sample_name else ""
         return f"{self.data_dir}/results/{sample}{setup}/seed{seed}"
@@ -148,7 +150,6 @@ def synthetic(paths: Paths, options: Options) -> Dataset:
             "--seeded-peer-docs", f"{data_dir}/peer_future_doc_ids.json.gz",
             "--embedding-manifest", f"{data_dir}/embeddings/manifest.json",
             "--relevant-docs-by-qid", f"{data_dir}/relevant_doc_ids_by_qid.json.gz",
-            "--metrics-window", "500",
         ],
         setups={
             "1_baseline": ["--document-index", "linear", "--routed-query-memory", "linear"],
@@ -189,7 +190,6 @@ def amazon(paths: Paths, options: Options) -> Dataset:
             "--embedding-manifest", f"{category_dir}/embeddings/manifest.json",
             "--seeded-peer-docs", f"{data_dir}/peer_future_doc_ids.json.gz",
             "--relevant-docs-by-qid", f"{data_dir}/relevant_doc_ids_by_qid.json.gz",
-            "--metrics-window", "500",
         ],
         setups=synthetic_setups,
         sample_name="",
@@ -239,8 +239,7 @@ def tripclick(experiment: str) -> Callable[[Paths, Options], Dataset]:
             arguments=[
                 "--dataset", "tripclick", "--tripclick-dir", data_dir,
                 "--query-log-mode", "window",
-                "--metrics-window", "500",
-                "--advertisement-size", "32",
+                    "--advertisement-size", "32",
                 "--catapult-lsh-seed", "42",
                 *extra,
             ],
@@ -313,6 +312,7 @@ def build_command(
         *COMMON_SIMULATION_ARGUMENTS,
         "--output-dir", dataset.output_dir(setup, seed),
         "--max-events", str(dataset.max_events),
+        "--metrics-window", str(dataset.metrics_window),
         "--random-seed", str(seed),
         *dataset.setups[setup],
     ]
@@ -327,6 +327,7 @@ def submit(
     max_events: int | None = None,
     trace_seed: int = 0,
     aggregate_peers: int = 1000,
+    metrics_window: int = 1000,
     resources: Resources | None = None,
     repo_dir: str | None = None,
     dry_run: bool = False,
@@ -339,6 +340,7 @@ def submit(
     paths = Paths.for_user(settings["RCP_USER"], repo_dir or settings.get("REPO_DIR"))
     options = Options(max_events=max_events, trace_seed=trace_seed, aggregate_peers=aggregate_peers)
     dataset = DATASETS[dataset_name](paths, options)
+    dataset.metrics_window = metrics_window
 
     if not setups or setups == ["all"]:
         setups = list(dataset.setups)
@@ -384,6 +386,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--list", action="store_true", help="show datasets and their setups")
     parser.add_argument("--seeds", type=int, nargs="+", default=[42], help="simulation seeds (default 42)")
     parser.add_argument("--max-events", type=int, help="0 = all events; default depends on the dataset")
+    parser.add_argument("--metrics-window", type=int, default=1000,
+                        help="events per rolling-metrics window (default 1000)")
     parser.add_argument("--trace-seed", type=int, default=0, help="synthetic: shuffled-trace seed (default 0)")
     parser.add_argument("--aggregate-peers", type=int, default=1000, help="amazon: peer count (default 1000)")
     parser.add_argument("--cpu")
@@ -406,6 +410,7 @@ def main(argv: list[str] | None = None) -> None:
         max_events=args.max_events,
         trace_seed=args.trace_seed,
         aggregate_peers=args.aggregate_peers,
+        metrics_window=args.metrics_window,
         resources=Resources(args.cpu, args.cpu_limit, args.memory, args.memory_limit),
         repo_dir=args.repo_dir,
         dry_run=args.dry_run,
