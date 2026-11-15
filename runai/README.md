@@ -19,12 +19,45 @@ runai/submit.py synthetic 1_baseline                    # one job
 runai/submit.py synthetic all --seeds 42 43 44          # every setup x every seed
 runai/submit.py tripclick-exp2 start_keys --max-events 50000
 runai/submit.py amazon all --dry-run                    # print the runai commands only
+runai/submit.py tripclick-exp2 vamana --tag beam16      # a variant: tripclick_exp2_vamana_beam16
 ```
 
-One job per (setup, seed); results go to
-`<data_dir>/results/[<sample>/]<setup>/seed<N>`. Resources default per dataset
-and can be overridden with `--cpu`, `--cpu-limit`, `--memory`, `--memory-limit`.
-`--metrics-window` (default 1000) sets the rolling-metrics window for every dataset.
+One job per (setup, seed). Resources default per dataset and can be overridden
+with `--cpu`, `--cpu-limit`, `--memory`, `--memory-limit`. `--metrics-window`
+(default 1000) sets the rolling-metrics window for every dataset.
+
+### Where results go
+
+Every run is stored in `ZeroRAG-data/results/<run name>/seed<N>/`, with run names
+`<dataset>_<setup>[_e<max events>][_<tag>]`:
+
+| command | run name |
+|---|---|
+| `tripclick-exp2 vamana` | `tripclick_exp2_vamana` |
+| `tripclick-exp2 vamana --max-events 50000` | `tripclick_exp2_vamana_e50000` |
+| `tripclick-exp2 vamana --tag beam16` | `tripclick_exp2_vamana_beam16` |
+| `synthetic 1_baseline` | `synthetic_1_baseline_e1000` (`_t<N>` for a trace seed other than 0) |
+| `amazon 1_baseline --aggregate-peers 500` | `amazon_agg500_1_baseline` |
+
+`--list` shows the name of every setup. Next to the simulation's `metrics.json`
+and `run_manifest.json`, the job writes `run.json` (name, dataset, setup, tag,
+seed, submit time).
+
+Results are never replaced by accident: submitting a run and seed that already has
+a `metrics.json` is refused, both by `submit.py` (when the NFS share is mounted) and
+by the job itself. Pass `--overwrite` to replace them, or `--tag` for a variant.
+
+`src/results.ipynb` reads runs back by name (`runs.select("tripclick_exp2_*")`).
+
+### Moving old results
+
+Runs from before this layout (under each dataset's own `results/` folder) are moved
+with:
+
+```bash
+runai/migrate_results.py           # show old path -> new run name; changes nothing
+runai/migrate_results.py --apply   # move them, leaving a link at each old path
+```
 
 | dataset          | data                                                  | setups |
 |------------------|-------------------------------------------------------|--------|
