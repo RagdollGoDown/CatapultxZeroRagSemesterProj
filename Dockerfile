@@ -1,6 +1,6 @@
 FROM ubuntu:22.04
 
-# Passed with --build-arg from .env (see update-image-submit-job.sh)
+# Passed with --build-arg from .env (see runai/dev.sh --rebuild)
 ARG USER_NAME
 ARG USER_ID
 ARG GROUP_ID
