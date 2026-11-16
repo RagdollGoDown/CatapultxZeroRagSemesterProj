@@ -1,4 +1,4 @@
-"""Find simulation runs by name and compare them in one table (used by results.ipynb).
+"""Find, inspect, and compare simulation runs (used by results.ipynb).
 
 Every run lives in ``ZeroRAG-data/results/<run name>/seed<N>/``, named by
 ``runai/submit.py`` as ``<dataset>_<setup>[_e<max events>][_<tag>]``, e.g.
@@ -11,6 +11,8 @@ and ``run_manifest.json`` plus ``run.json`` (what was submitted).
     runs.summary(picked)                         # one row per run and seed
     runs.summary(picked, "cost")                 # a column preset, or a list of labels
     runs.differences(picked)                     # settings that differ between them
+    windows = runs.window_metrics(picked)        # one row per run, seed, and window
+    runs.plot_windows(windows, "event_end", "retrieval_recall")
 """
 
 from __future__ import annotations
@@ -22,8 +24,12 @@ from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from functools import cached_property
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pandas as pd
+
+if TYPE_CHECKING:
+    from matplotlib.axes import Axes
 
 
 def default_results_root() -> Path:
@@ -241,3 +247,66 @@ def differences(runs) -> pd.DataFrame:
     table.index = pd.MultiIndex.from_tuples(table.index, names=["run", "seed"])
     varying = [col for col in table if table[col].astype(str).nunique(dropna=False) > 1]
     return table[varying]
+
+
+# --- Window metrics ----------------------------------------------------------------
+def window_metrics(runs) -> pd.DataFrame:
+    """Load per-window metrics for each selected run and seed.
+
+    Prints the available metric columns for plotting. Requires each run to have
+    ``metrics_windows.jsonl`` in its result directory.
+    """
+    rows = []
+    for run in _as_runs(runs):
+        path = run.path / "metrics_windows.jsonl"
+        if not path.is_file():
+            raise FileNotFoundError(f"no window metrics for {run!r} at {path}")
+        with path.open(encoding="utf-8") as handle:
+            for line_number, line in enumerate(handle, start=1):
+                if not line.strip():
+                    continue
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError as exc:
+                    raise ValueError(f"invalid JSON at {path}:{line_number}") from exc
+                if not isinstance(record, dict):
+                    raise ValueError(f"expected a JSON object at {path}:{line_number}")
+                rows.append({**record, "run": run.name, "seed": run.seed})
+    windows = pd.DataFrame(rows)
+    if not windows.empty:
+        axes = [column for column in windows.columns if column not in {"run", "seed", "skipped_by_reason"}]
+        print("Available window axes:", ", ".join(axes))
+    return windows
+
+
+def plot_windows(
+    windows: pd.DataFrame,
+    x: str,
+    y: str,
+    *,
+    x_range: tuple[float | None, float | None] | None = None,
+    y_range: tuple[float | None, float | None] | None = None,
+    ax: Axes | None = None,
+) -> Axes:
+    """Plot a window metric against another, optionally limiting either axis."""
+    if windows.empty:
+        raise ValueError("no window metrics to plot")
+    missing = [column for column in (x, y) if column not in windows.columns]
+    if missing:
+        raise KeyError(f"unknown window metric {missing}; available columns: {list(windows.columns)}")
+
+    import matplotlib.pyplot as plt
+
+    if ax is None:
+        _, ax = plt.subplots()
+    for (run_name, seed), series in windows.groupby(["run", "seed"], sort=False):
+        series = series.sort_values(x)
+        ax.plot(series[x], series[y], label=f"{run_name} / seed {seed}")
+    ax.set_xlabel(x.replace("_", " "))
+    ax.set_ylabel(y.replace("_", " "))
+    if x_range is not None:
+        ax.set_xlim(x_range)
+    if y_range is not None:
+        ax.set_ylim(y_range)
+    ax.legend()
+    return ax
