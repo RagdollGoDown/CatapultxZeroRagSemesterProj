@@ -64,7 +64,7 @@ runai/migrate_results.py --apply   # move them, leaving a link at each old path
 | `synthetic`      | `ZeroRAG…/data/synthetic_large` (shuffled trace from `src/lab.ipynb`) | `1_baseline` … `5_baseline_vamana` |
 | `amazon`         | `ZeroRAG-data/data/amazon/electronics/aggregate_<N>`  | same five |
 | `tripclick-exp1` | `ZeroRAG-data/data/tripclick_2m_exp1`                 | `linear_memory`, `bucket_memory` |
-| `tripclick-exp2` | `ZeroRAG-data/data/tripclick_2m_exp2`                 | `vamana`, `local_catapults`, `start_keys` |
+| `tripclick-exp2` | `ZeroRAG-data/data/tripclick_2m_exp2`                 | `vamana`, `local_catapults`, `start_keys`, `skc_ppeer`, `skc_ppeer_near` |
 
 ### Adding a dataset or a setup
 

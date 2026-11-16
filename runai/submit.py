@@ -31,6 +31,7 @@ runai CLI does.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -224,8 +225,10 @@ def tripclick(experiment: str) -> Callable[[Paths, Options], Dataset]:
             description = "TripClick exp1: routed-query memory, ~50 docs per peer"
             extra = ["--document-index", "linear"]
             setups = {
-                "linear_memory": ["--routed-query-memory", "linear", "--max-routed-queries", "100"],
-                "bucket_memory": [
+                "linear_mem": ["--routed-query-memory", "linear", "--max-routed-queries", "100"],
+                "linear_mem_tiny": ["--routed-query-memory", "linear", "--max-routed-queries", "6"],
+                "linear_mem_small": ["--routed-query-memory", "linear", "--max-routed-queries", "20"],
+                "bucket_mem": [
                     "--routed-query-memory", "catapult_buckets",
                     "--catapult-num-hash", "4", "--catapult-bucket-capacity", "6",
                 ],
@@ -237,6 +240,10 @@ def tripclick(experiment: str) -> Callable[[Paths, Options], Dataset]:
                 "vamana": ["--document-index", "vamana"],
                 "local_catapults": ["--document-index", "vamana_catapults"],
                 "start_keys": ["--document-index", "vamana", "--start-key-cache", "catapult_buckets"],
+                "skc_ppeer": ["--document-index", "vamana", "--start-key-cache", "per_peer"],
+                "skc_ppeer_near": [
+                    "--document-index", "vamana", "--start-key-cache", "per_peer_nearest",
+                ],
             }
         max_events = 0 if options.max_events is None else options.max_events
         return Dataset(
@@ -287,12 +294,14 @@ TAG_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]*")
 
 # Runs inside the job before the simulation: refuses to replace finished results
 # (also when submitting from a machine without the NFS share), then records what
-# was submitted in run.json next to the simulation's own metrics.json.
+# was submitted in run.json next to the simulation's own metrics.json. run.json
+# arrives base64-encoded: runai CLI v1 splits job arguments on commas, which
+# broke the raw JSON into several arguments.
 GUARD_SCRIPT = (
     'out=$1; overwrite=$2; info=$3; shift 3; '
     'if [ "$overwrite" != 1 ] && [ -e "$out/metrics.json" ]; then '
     'echo "results already exist in $out; resubmit with --overwrite to replace them" >&2; exit 1; fi; '
-    'mkdir -p "$out" && printf "%s\\n" "$info" > "$out/run.json" && exec "$@"'
+    'mkdir -p "$out" && printf "%s" "$info" | base64 -d > "$out/run.json" && exec "$@"'
 )
 
 
@@ -343,7 +352,7 @@ def build_command(
         # A crash would repeat on every retry and could overwrite a run's results.
         "--backoff-limit", "0",
         "--", "bash", "-c", GUARD_SCRIPT, "guard", out, "1" if overwrite else "0",
-        json.dumps(info, separators=(",", ":")),
+        base64.b64encode((json.dumps(info) + "\n").encode()).decode(),
         paths.python, "experiments/run_simulation.py",
         *dataset.arguments,
         *COMMON_SIMULATION_ARGUMENTS,
@@ -420,10 +429,16 @@ def submit(
             else:
                 print(f"submitting {command[3]}", flush=True)
                 # Captured and reprinted so the output also shows in a notebook cell.
-                result = subprocess.run(command, capture_output=True, text=True)
-                print(result.stdout + result.stderr, end="", flush=True)
+                result = subprocess.run(
+                    command, capture_output=True, text=True,
+                    env={**os.environ, "SUPPRESS_DEPRECATION_MESSAGE": "true"},
+                )
+                output = (result.stdout + result.stderr).strip()
                 if result.returncode:
-                    raise RuntimeError(f"runai submit failed for {command[3]} (exit code {result.returncode})")
+                    raise RuntimeError(
+                        f"runai submit failed for {command[3]} (exit code {result.returncode}):\n{output}"
+                    )
+                print(output, flush=True)
     return commands
 
 
