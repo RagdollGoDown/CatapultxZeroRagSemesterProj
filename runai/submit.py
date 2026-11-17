@@ -16,6 +16,7 @@ them back by run name.
     runai/submit.py amazon 2_local_catapult --dry-run
     runai/submit.py tripclick-exp2 all --memory 24G
     runai/submit.py tripclick-exp2 vamana --tag beam16   # -> tripclick_exp2_vamana_beam16
+    runai/submit.py tripclick-exp1 linear_mem --advertisement-size 0   # -> tripclick_exp1_linear_mem_adv0
 
 From a notebook:
 
@@ -119,6 +120,7 @@ class Options:
     max_events: int | None = None  # None = the dataset's default
     trace_seed: int = 0
     aggregate_peers: int = 1000
+    advertisement_size: int | None = None  # None = the dataset's default; 0 = no advertisements
 
 
 @dataclass
@@ -137,6 +139,8 @@ class Dataset:
     environment: dict[str, str] = field(default_factory=dict)
     required_file: str | None = None  # checked before submitting, when NFS is mounted
     name_suffix: str = ""  # dataset options that change the data, e.g. a trace seed
+    # Docs each peer advertises to its neighbors; 0 = none, neighbors score every owned doc.
+    advertisement_size: int = 0
 
     metrics_window: int = 1000  # set from the CLI / submit(), same for every dataset
 
@@ -226,12 +230,14 @@ def tripclick(experiment: str) -> Callable[[Paths, Options], Dataset]:
             extra = ["--document-index", "linear"]
             setups = {
                 "linear_mem": ["--routed-query-memory", "linear", "--max-routed-queries", "100"],
-                "linear_mem_tiny": ["--routed-query-memory", "linear", "--max-routed-queries", "6"],
-                "linear_mem_small": ["--routed-query-memory", "linear", "--max-routed-queries", "20"],
                 "bucket_mem": [
                     "--routed-query-memory", "catapult_buckets",
                     "--catapult-num-hash", "4", "--catapult-bucket-capacity", "6",
                 ],
+                "bucket_mem_xl": [
+                                    "--routed-query-memory", "catapult_buckets",
+                                    "--catapult-num-hash", "4", "--catapult-bucket-capacity", "100",
+                                ],
             }
         else:
             description = "TripClick exp2: document index, ~2,000 docs per peer, linear memory 1000"
@@ -257,11 +263,11 @@ def tripclick(experiment: str) -> Callable[[Paths, Options], Dataset]:
             arguments=[
                 "--dataset", "tripclick", "--tripclick-dir", data_dir,
                 "--query-log-mode", "window",
-                "--advertisement-size", "32",
                 *extra,
             ],
             setups=setups,
             max_events=max_events,
+            advertisement_size=32,
             cpu="2", cpu_limit="4", memory="16G", memory_limit="32G",
             required_file=f"{data_dir}/tripclick_precompute_summary.json",
         )
@@ -335,6 +341,7 @@ def build_command(
     info = {
         "name": run_name, "dataset": dataset.name, "setup": setup, "tag": tag, "seed": seed,
         "max_events": dataset.max_events, "metrics_window": dataset.metrics_window,
+        "advertisement_size": dataset.advertisement_size,
         "submitted_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
     command = [
@@ -358,6 +365,7 @@ def build_command(
         "--output-dir", out,
         "--max-events", str(dataset.max_events),
         "--metrics-window", str(dataset.metrics_window),
+        "--advertisement-size", str(dataset.advertisement_size),
         "--random-seed", str(seed),
         *dataset.setups[setup],
     ]
@@ -373,6 +381,7 @@ def submit(
     trace_seed: int = 0,
     aggregate_peers: int = 1000,
     metrics_window: int = 1000,
+    advertisement_size: int | None = None,
     tag: str | None = None,
     overwrite: bool = False,
     resources: Resources | None = None,
@@ -382,19 +391,29 @@ def submit(
     """Submit one job per setup and seed; returns the commands. ``setups=None`` means all.
 
     Results go to ZeroRAG-data/results/<run name>/seed<N>/; ``tag`` is appended to
-    the run name to tell variants apart. Existing results are never replaced
-    unless ``overwrite`` is set.
+    the run name to tell variants apart. An ``advertisement_size`` other than the
+    dataset's default adds ``_adv<N>`` to the run name. Existing results are never
+    replaced unless ``overwrite`` is set.
     """
 
     if dataset_name not in DATASETS:
         raise SystemExit(f"unknown dataset '{dataset_name}' (expected {', '.join(DATASETS)})")
     if tag is not None and not TAG_PATTERN.fullmatch(tag):
         raise SystemExit(f"tag '{tag}' may only hold lowercase letters, digits, '_' and '-'")
+    if advertisement_size is not None and advertisement_size < 0:
+        raise SystemExit("advertisement size must be >= 0 (0 = no advertisements)")
     settings = load_settings()
     paths = Paths.for_user(settings["RCP_USER"], repo_dir or settings.get("REPO_DIR"))
-    options = Options(max_events=max_events, trace_seed=trace_seed, aggregate_peers=aggregate_peers)
+    options = Options(
+        max_events=max_events, trace_seed=trace_seed, aggregate_peers=aggregate_peers,
+        advertisement_size=advertisement_size,
+    )
     dataset = DATASETS[dataset_name](paths, options)
     dataset.metrics_window = metrics_window
+    # Changes the results, so it goes in the run name, unlike the dataset's default.
+    if advertisement_size is not None and advertisement_size != dataset.advertisement_size:
+        dataset.advertisement_size = advertisement_size
+        dataset.name_suffix += f"_adv{advertisement_size}"
 
     if not setups or setups == ["all"]:
         setups = list(dataset.setups)
@@ -446,7 +465,7 @@ def list_datasets() -> None:
     for name, build in DATASETS.items():
         dataset = build(paths, Options())
         print(f"{name}\n  {dataset.description}\n  max-events default: {dataset.max_events or 'all'}; "
-              f"resources: cpu {dataset.cpu}/{dataset.cpu_limit}, memory {dataset.memory}/{dataset.memory_limit}")
+              f"advertisement size: {dataset.advertisement_size or 'none'}; resources: cpu {dataset.cpu}/{dataset.cpu_limit}, memory {dataset.memory}/{dataset.memory_limit}")
         for setup, arguments in dataset.setups.items():
             print(f"    {dataset.run_name(setup):<32} {' '.join(arguments)}")
         print()
@@ -463,6 +482,9 @@ def main(argv: list[str] | None = None) -> None:
                         help="events per rolling-metrics window (default 1000)")
     parser.add_argument("--trace-seed", type=int, default=0, help="synthetic: shuffled-trace seed (default 0)")
     parser.add_argument("--aggregate-peers", type=int, default=1000, help="amazon: peer count (default 1000)")
+    parser.add_argument("--advertisement-size", type=int,
+                        help="docs each peer advertises to its neighbors; 0 = no advertisements "
+                             "(default: the dataset's, see --list); other values add _adv<N> to the run name")
     parser.add_argument("--tag", help="suffix for the run name, e.g. beam16 -> tripclick_exp2_vamana_beam16")
     parser.add_argument("--overwrite", action="store_true", help="replace existing results of the same run and seed")
     parser.add_argument("--cpu")
@@ -486,6 +508,7 @@ def main(argv: list[str] | None = None) -> None:
         trace_seed=args.trace_seed,
         aggregate_peers=args.aggregate_peers,
         metrics_window=args.metrics_window,
+        advertisement_size=args.advertisement_size,
         tag=args.tag,
         overwrite=args.overwrite,
         resources=Resources(args.cpu, args.cpu_limit, args.memory, args.memory_limit),
