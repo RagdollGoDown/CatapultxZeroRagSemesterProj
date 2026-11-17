@@ -147,6 +147,7 @@ def catalog(pattern: str = "*", root: Path | None = None) -> pd.DataFrame:
 # label -> (metrics.json key, decimals)
 COLUMNS = {
     "executed": ("executed_queries", 0),
+    "recall@1": ("overall_recall", 6),
     "recall@10": ("overall_retrieval_recall", 4),
     "any hit": ("overall_recall", 3),
     "cycles": ("overall_avg_cycles", 2),
@@ -169,11 +170,12 @@ COLUMNS = {
     "start-key lookups": ("overall_avg_start_key_lookups", 1),
 }
 PRESETS = {
-    "default": ["executed", "recall@10", "any hit", "cycles", "req. to 1st", "req. to k", "total cmp", "total hash"],
-    "retrieval": ["executed", "recall@10", "any hit", "cycles", "req. to 1st", "req. to k/2", "req. to k", "reached k"],
+    "default": ["executed", "recall@1", "recall@10", "any hit", "cycles", "req. to 1st", "req. to k", "total cmp", "total hash"],
+    "retrieval": ["executed", "recall@1", "recall@10", "any hit", "cycles", "req. to 1st", "req. to k/2", "req. to k", "reached k"],
     "cost": ["local cmp", "neighbor cmp", "memory cmp", "total cmp",
              "memory hash", "start-key hash", "graph hash", "total hash", "graph update cmp"],
     "catapult": ["recall@10", "catapult use", "start-key hit", "start-key in results", "start-key lookups"],
+    "buckets": [""],
     "all": list(COLUMNS),
 }
 # Per-query operation counts, shown with a k/M/B suffix unless raw=True.

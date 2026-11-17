@@ -170,7 +170,7 @@ def synthetic(paths: Paths, options: Options) -> Dataset:
             "2_local_catapult": ["--document-index", "vamana_catapults", "--routed-query-memory", "linear"],
             "3_bucket_routing": [
                 "--document-index", "linear", "--routed-query-memory", "catapult_buckets",
-                "--catapult-num-hash", "8", "--catapult-bucket-capacity", "40", "--catapult-lsh-seed", "42",
+                "--catapult-num-hash", "8", "--catapult-bucket-capacity", "40",
             ],
             "4_start_keys": [
                 "--document-index", "vamana", "--routed-query-memory", "linear",
@@ -258,7 +258,6 @@ def tripclick(experiment: str) -> Callable[[Paths, Options], Dataset]:
                 "--dataset", "tripclick", "--tripclick-dir", data_dir,
                 "--query-log-mode", "window",
                 "--advertisement-size", "32",
-                "--catapult-lsh-seed", "42",
                 *extra,
             ],
             setups=setups,
