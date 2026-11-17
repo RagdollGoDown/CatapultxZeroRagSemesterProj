@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Sequence
 
 
 SRC_DIR = Path(__file__).resolve().parent
@@ -36,13 +37,18 @@ def is_running(step: str) -> bool:
     ).returncode == 0
 
 
-def launch(step: str) -> None:
-    """Start ``step`` in a detached tmux session, unless it is already running."""
+def launch(step: str, arguments: Sequence[object] = (), session: str | None = None) -> None:
+    """Start ``step`` in a detached tmux session, unless it is already running.
 
-    if is_running(step):
-        print(f"{step} is already running; following it", flush=True)
+    ``arguments`` are passed to ``install_datasets.py`` after the step name.
+    ``session`` names the tmux session and log, ``step`` by default.
+    """
+
+    session = session or step
+    if is_running(session):
+        print(f"{session} is already running; following it", flush=True)
         return
-    log = log_path(step)
+    log = log_path(session)
     log.parent.mkdir(parents=True, exist_ok=True)
     # A previous run's log would otherwise be followed until bash truncates it
     log.unlink(missing_ok=True)
@@ -51,14 +57,15 @@ def launch(step: str) -> None:
         for name in FORWARDED_ENVIRONMENT
         if name in os.environ
     )
+    command = shlex.join([sys.executable, "-u", "install_datasets.py", step, *map(str, arguments)])
     script = (
         f"cd {shlex.quote(str(SRC_DIR))} && "
-        f"env {environment} {shlex.quote(sys.executable)} -u install_datasets.py {shlex.quote(step)} "
+        f"env {environment} {command} "
         f"> {shlex.quote(str(log))} 2>&1; "
         f"echo {EXIT_MARKER}$? >> {shlex.quote(str(log))}"
     )
-    subprocess.run(["tmux", "new-session", "-d", "-s", step, "bash", "-c", script], check=True)
-    print(f"Started {step} in tmux session {step!r}, log: {log}", flush=True)
+    subprocess.run(["tmux", "new-session", "-d", "-s", session, "bash", "-c", script], check=True)
+    print(f"Started {step} in tmux session {session!r}, log: {log}", flush=True)
 
 
 def exit_code(step: str) -> int | None:
@@ -90,14 +97,20 @@ def follow(step: str, poll_seconds: float = 5.0) -> int:
         time.sleep(poll_seconds)
 
 
-def run(step: str) -> None:
-    """Launch ``step`` (or attach to it) and block until it finishes."""
+def run(step: str, *arguments: object, session: str | None = None) -> None:
+    """Launch ``step`` (or attach to it) and block until it finishes.
 
-    launch(step)
-    code = follow(step)
+    ``arguments`` go to ``install_datasets.py`` after the step name, e.g.
+    ``run("tripclick-variant", "--source", "a", "--name", "b", session="b")``.
+    Give each variant its own ``session`` so their sessions and logs stay apart.
+    """
+
+    session = session or step
+    launch(step, arguments, session)
+    code = follow(session)
     if code != 0:
-        raise RuntimeError(f"{step} failed with exit code {code}; see {log_path(step)}")
-    print(f"{step} finished", flush=True)
+        raise RuntimeError(f"{session} failed with exit code {code}; see {log_path(session)}")
+    print(f"{session} finished", flush=True)
 
 
 def status(step: str, lines: int = 3) -> None:

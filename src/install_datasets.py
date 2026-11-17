@@ -5,6 +5,8 @@ under ``$ZERORAG_SCRATCH_ROOT/data``, the same place ZeroRAG's own data-root
 resolver looks.  Run steps from a terminal::
 
     python install_datasets.py amazon-download amazon-precompute amazon-embed
+    python install_datasets.py tripclick-variant --source tripclick_2m_exp1_50k \
+        --name tripclick_2m_exp1_50k_k30 --relevant-k 30
 
 or from ``install_datasets.ipynb``, which runs each step detached in tmux.
 """
@@ -12,7 +14,9 @@ or from ``install_datasets.ipynb``, which runs each step detached in tmux.
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import shutil
 from pathlib import Path
 from typing import Callable
 
@@ -26,6 +30,25 @@ PUBMEDQA_CONFIGS = ("pqa_labeled", "pqa_unlabeled", "pqa_artificial")
 PUBMEDQA_PEERS = 50_000
 PUBMEDQA_QUERIES_PER_PEER = 30
 PUBMEDQA_ALPHA = 0.00007
+# tripclick-variant rebuilds an existing TripClick dataset with some parameters changed.
+# Each entry: precompute_tripclick.py option, and its key in tripclick_precompute_summary.json
+TRIPCLICK_VARIANT_STEP = "tripclick-variant"
+TRIPCLICK_PARAMETERS: tuple[tuple[str, str, type], ...] = (
+    ("num-queries", "num_queries", int),
+    ("gt-k", "gt_k", int),
+    ("relevant-k", "relevant_k", int),
+    ("num-topics", "num_topics_requested", int),
+    ("kmeans-iters", "kmeans_iters", int),
+    ("num-peers", "num_peers", int),
+    ("queries-per-peer", "queries_per_peer", int),
+    ("concentration", "concentration_T_alpha", float),
+    ("topic-choice", "topic_choice", str),
+    ("distractors-per-peer", "distractors_per_peer", int),
+    ("distractor-rank-start", "distractor_rank_start", int),
+    ("distractor-rank-end", "distractor_rank_end", int),
+    ("seed", "seed", int),
+)
+GROUND_TRUTH_FILES = ("gt_meta.json", "gt_ids.npy", "gt_scores.npy")
 
 
 def data_root() -> Path:
@@ -116,6 +139,56 @@ def aol_searchable(zerorag: ZeroRagAdapter) -> None:
     )
 
 
+def tripclick_variant(zerorag: ZeroRagAdapter, options: argparse.Namespace) -> None:
+    """Rerun precompute_tripclick.py with the source's recorded parameters, minus the overrides."""
+
+    if not options.source or not options.name:
+        raise ZeroRagAdapterError(f"{TRIPCLICK_VARIANT_STEP} needs --source and --name")
+    if options.name == options.source:
+        raise ZeroRagAdapterError("--name must differ from --source, or the source would be overwritten")
+    source_dir, output_dir = data_root() / options.source, data_root() / options.name
+    summary_path = source_dir / "tripclick_precompute_summary.json"
+    if not summary_path.is_file():
+        raise ZeroRagAdapterError(f"{summary_path} not found; is {options.source} a TripClick dataset?")
+    source = json.loads(summary_path.read_text(encoding="utf-8"))["parameters"]
+
+    original = {flag: source[key] for flag, key, _ in TRIPCLICK_PARAMETERS}
+    values = dict(original)
+    for flag in original:
+        override = getattr(options, flag.replace("-", "_"))
+        if override is not None:
+            values[flag] = override
+    # Distractors must rank below the relevant docs; unless set, start just past relevant_k
+    if options.distractor_rank_start is None:
+        values["distractor-rank-start"] = max(values["distractor-rank-start"], values["relevant-k"] + 1)
+    changed = {flag: value for flag, value in values.items() if value != original[flag]}
+    print(f"{options.source} -> {options.name}, changed: {changed or 'nothing'}", flush=True)
+
+    # The ground-truth cache key is the query/doc sources, num_queries and gt_k, so
+    # when those match, the source's exact top-gt_k is reused instead of recomputed
+    same_ground_truth = values["gt-k"] == original["gt-k"] and values["num-queries"] == original["num-queries"]
+    source_gt, target_gt = source_dir / "ground_truth", output_dir / "ground_truth"
+    if (
+        same_ground_truth
+        and not (target_gt / "gt_meta.json").is_file()
+        and all((source_gt / name).is_file() for name in GROUND_TRUTH_FILES)
+    ):
+        target_gt.mkdir(parents=True, exist_ok=True)
+        for name in GROUND_TRUTH_FILES:
+            print(f"Copying {source_gt / name}", flush=True)
+            shutil.copy2(source_gt / name, target_gt / name)
+
+    arguments = [
+        "--query-source", source["query_source"]["path"],
+        "--doc-source", source["doc_source"]["path"],
+        "--doc-limit", str(source["doc_count"]),
+        "--output-dir", str(output_dir),
+    ]
+    for flag, value in values.items():
+        arguments += [f"--{flag}", str(value)]
+    zerorag.run_script("precompute_tripclick.py", arguments)
+
+
 STEPS: dict[str, Callable[[ZeroRagAdapter], None]] = {
     "amazon-download": amazon_download,
     "amazon-precompute": amazon_precompute,
@@ -130,13 +203,23 @@ STEPS: dict[str, Callable[[ZeroRagAdapter], None]] = {
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("steps", nargs="+", choices=sorted(STEPS))
+    parser.add_argument("steps", nargs="+", choices=[*sorted(STEPS), TRIPCLICK_VARIANT_STEP])
+    variant = parser.add_argument_group(
+        TRIPCLICK_VARIANT_STEP, "rebuild a TripClick dataset; unset options keep the source's value"
+    )
+    variant.add_argument("--source", help="existing dataset folder under the data root, e.g. tripclick_2m_exp1_50k")
+    variant.add_argument("--name", help="new dataset folder under the data root")
+    for flag, _, kind in TRIPCLICK_PARAMETERS:
+        variant.add_argument(f"--{flag}", type=kind)
     args = parser.parse_args()
 
     zerorag = ZeroRagAdapter(zerorag_root=ZERORAG_ROOT)
     for step in args.steps:
         print(f"=== {step} -> {data_root()}", flush=True)
-        STEPS[step](zerorag)
+        if step == TRIPCLICK_VARIANT_STEP:
+            tripclick_variant(zerorag, args)
+        else:
+            STEPS[step](zerorag)
 
 
 if __name__ == "__main__":
