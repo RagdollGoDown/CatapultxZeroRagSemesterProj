@@ -10,8 +10,11 @@ and ``run_manifest.json`` plus ``run.json`` (what was submitted).
     picked = runs.select("tripclick_exp2_*")     # names or wildcards
     runs.summary(picked)                         # one row per run and seed
     runs.summary(picked, "cost")                 # a column preset, or a list of labels
+    runs.summary(picked, "buckets")              # one row per run, seed, and bucketed structure
+    arrays = runs.summary_arrays(picked, ["recall@10", "cycles"])
     runs.differences(picked)                     # settings that differ between them
     windows = runs.window_metrics(picked)        # one row per run, seed, and window
+    series = runs.window_arrays(picked, "event_end", "retrieval_recall")
     runs.plot_windows(windows, "event_end", "retrieval_recall")
 """
 
@@ -26,6 +29,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import numpy as np
 import pandas as pd
 
 if TYPE_CHECKING:
@@ -170,12 +174,12 @@ COLUMNS = {
     "start-key lookups": ("overall_avg_start_key_lookups", 1),
 }
 PRESETS = {
-    "default": ["executed", "recall@1", "recall@10", "any hit", "cycles", "req. to 1st", "req. to k", "total cmp", "total hash"],
-    "retrieval": ["executed", "recall@1", "recall@10", "any hit", "cycles", "req. to 1st", "req. to k/2", "req. to k", "reached k"],
+    "default": ["recall@1", "recall@10", "any hit", "cycles", "req. to 1st", "req. to k", "total cmp", "total hash"],
+    "retrieval": ["recall@1", "recall@10", "any hit", "cycles", "req. to 1st", "req. to k/2", "req. to k", "reached k"],
     "cost": ["local cmp", "neighbor cmp", "memory cmp", "total cmp",
              "memory hash", "start-key hash", "graph hash", "total hash", "graph update cmp"],
     "catapult": ["recall@10", "catapult use", "start-key hit", "start-key in results", "start-key lookups"],
-    "buckets": [""],
+    "buckets": [],
     "all": list(COLUMNS),
 }
 # Per-query operation counts, shown with a k/M/B suffix unless raw=True.
@@ -192,13 +196,17 @@ def format_count(value) -> str:
 
 
 def summary(runs, columns="default", *, raw: bool = False) -> pd.DataFrame:
-    """One row per (run, seed) from each run's metrics.json.
+    """Summarize metrics, normally one row per (run, seed).
 
     ``runs``: from ``select()``, or a single name/pattern. ``columns``: a preset
-    (``default``, ``retrieval``, ``cost``, ``catapult``, ``all``) or a list of
-    labels from ``COLUMNS``. ``raw=True`` keeps plain numbers (sortable) instead
-    of k/M/B strings. Runs without metrics.json yet are listed and left out.
+    (``default``, ``retrieval``, ``cost``, ``catapult``, ``buckets``, ``all``)
+    or a list of labels from ``COLUMNS``. ``buckets`` returns one row per
+    (run, seed, bucketed structure) from ``run_manifest.json``. ``raw=True``
+    keeps plain numbers (sortable) instead of k/M/B strings. Runs without
+    metrics.json yet are listed and left out for metric presets.
     """
+    if columns == "buckets":
+        return bucket_summary(runs)
     if isinstance(columns, str) and columns not in PRESETS:
         raise KeyError(f"unknown preset {columns!r}; presets: {list(PRESETS)}")
     labels = PRESETS[columns] if isinstance(columns, str) else list(columns)
@@ -224,6 +232,104 @@ def summary(runs, columns="default", *, raw: bool = False) -> pd.DataFrame:
         elif COLUMNS[label][1] == 0:
             table[label] = table[label].astype("Int64")
     return table
+
+
+def bucket_summary(runs) -> pd.DataFrame:
+    """Summarize bucket traffic from each run manifest, one row per structure.
+
+    The index is ``(run, seed, structure)``. Shares range from 0 to 1;
+    effective buckets describes the traffic spread as an equivalent number of
+    equally used buckets.
+    """
+    columns = [
+        "num buckets",
+        "lookup total",
+        "lookup buckets used",
+        "lookup top share",
+        "lookup effective buckets",
+        "insert total",
+        "insert buckets used",
+        "insert top share",
+        "insert effective buckets",
+        "final size total",
+        "final size buckets used",
+        "final size top share",
+        "final size effective buckets",
+        "peers with lookups",
+        "per-peer mean top share",
+        "per-peer mean effective buckets",
+        "per-peer mean buckets used",
+    ]
+    rows = []
+    for run in _as_runs(runs):
+        usage = run.manifest.get("bucket_usage") or {}
+        if not isinstance(usage, dict):
+            raise ValueError(f"expected bucket_usage object in {run.path / 'run_manifest.json'}")
+        for structure, data in usage.items():
+            if not isinstance(data, dict):
+                raise ValueError(
+                    f"expected bucket usage object for {structure!r} in "
+                    f"{run.path / 'run_manifest.json'}"
+                )
+            row = {
+                "run": run.name,
+                "seed": run.seed,
+                "structure": structure,
+                "num buckets": data.get("num_buckets"),
+            }
+            for block_name, prefix in (
+                ("lookups", "lookup"),
+                ("inserts", "insert"),
+                ("final_sizes", "final size"),
+            ):
+                block = data.get(block_name) or {}
+                if not isinstance(block, dict):
+                    raise ValueError(
+                        f"expected {block_name} bucket summary for {structure!r} in "
+                        f"{run.path / 'run_manifest.json'}"
+                    )
+                for source_key, label_suffix in (
+                    ("total", "total"),
+                    ("buckets_used", "buckets used"),
+                    ("top_share", "top share"),
+                    ("effective_buckets", "effective buckets"),
+                ):
+                    row[f"{prefix} {label_suffix}"] = block.get(source_key)
+            per_peer = data.get("per_peer_lookups") or {}
+            if not isinstance(per_peer, dict):
+                raise ValueError(
+                    f"expected per_peer_lookups bucket summary for {structure!r} in "
+                    f"{run.path / 'run_manifest.json'}"
+                )
+            row.update({
+                "peers with lookups": per_peer.get("peers"),
+                "per-peer mean top share": (per_peer.get("top_share") or {}).get("mean"),
+                "per-peer mean effective buckets": (
+                    per_peer.get("effective_buckets") or {}
+                ).get("mean"),
+                "per-peer mean buckets used": (per_peer.get("buckets_used") or {}).get("mean"),
+            })
+            rows.append(row)
+    if not rows:
+        return pd.DataFrame(columns=columns, index=pd.MultiIndex.from_arrays(
+            [[], [], []], names=["run", "seed", "structure"]
+        ))
+    table = pd.DataFrame(rows).set_index(["run", "seed", "structure"])
+    return table[columns]
+
+
+def summary_arrays(runs, columns="default") -> dict[str, np.ndarray]:
+    """Return one NumPy array per summary metric, in ``summary`` row order.
+
+    The arrays include one value per finished (run, seed), with missing metric
+    values represented by ``numpy.nan``. ``columns`` accepts the same presets
+    and labels as ``summary``.
+    """
+    table = summary(runs, columns, raw=True)
+    return {
+        label: table[label].to_numpy(dtype=float, na_value=np.nan)
+        for label in table.columns
+    }
 
 
 # Manifest entries that differ for every run and say nothing about its settings.
@@ -281,11 +387,58 @@ def window_metrics(runs) -> pd.DataFrame:
     return windows
 
 
+def window_arrays(
+    runs, x: str, y: str
+) -> dict[tuple[str, int], tuple[np.ndarray, np.ndarray]]:
+    """Return aligned x/y NumPy arrays for each selected run and seed.
+
+    Scalar metrics produce 1-D arrays; array-valued metrics add their per-window
+    value shape after the window dimension (for example, ``(windows, ranks)``).
+    """
+    windows = window_metrics(runs)
+    if windows.empty:
+        raise ValueError("no window metrics to extract")
+    missing = [column for column in (x, y) if column not in windows.columns]
+    if missing:
+        raise KeyError(f"unknown window metric {missing}; available columns: {list(windows.columns)}")
+
+    arrays = {}
+    for (run_name, seed), series in windows.groupby(["run", "seed"], sort=False):
+        try:
+            x_values = np.asarray(series[x].tolist(), dtype=float)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"window metric {x!r} for {run_name}/seed{seed} must contain "
+                "numeric values with consistent shapes"
+            ) from exc
+        if x_values.ndim == 1:
+            series = series.sort_values(x, kind="stable")
+        elif "window_index" in series.columns:
+            series = series.sort_values("window_index", kind="stable")
+
+        def metric_values(metric: str) -> np.ndarray:
+            try:
+                return np.asarray(series[metric].tolist(), dtype=float)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"window metric {metric!r} for {run_name}/seed{seed} must "
+                    "contain numeric values with consistent shapes"
+                ) from exc
+
+        arrays[(run_name, seed)] = (
+            metric_values(x),
+            metric_values(y),
+        )
+    return arrays
+
+
 def plot_windows(
     windows: pd.DataFrame,
     x: str,
     y: str,
     *,
+    x_label: str | None = None,
+    y_label: str | None = None,
     x_range: tuple[float | None, float | None] | None = None,
     y_range: tuple[float | None, float | None] | None = None,
     ax: Axes | None = None,
@@ -304,8 +457,16 @@ def plot_windows(
     for (run_name, seed), series in windows.groupby(["run", "seed"], sort=False):
         series = series.sort_values(x)
         ax.plot(series[x], series[y], label=f"{run_name} / seed {seed}")
-    ax.set_xlabel(x.replace("_", " "))
-    ax.set_ylabel(y.replace("_", " "))
+
+    if x_label is not None:
+        ax.set_xlabel(x_label)
+    else:
+        ax.set_xlabel(x.replace("_", " "))
+    if y_label is not None:
+        ax.set_ylabel(y_label)
+    else:
+        ax.set_ylabel(y.replace("_", " "))
+
     if x_range is not None:
         ax.set_xlim(x_range)
     if y_range is not None:
