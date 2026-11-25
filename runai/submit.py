@@ -219,25 +219,28 @@ def amazon(paths: Paths, options: Options) -> Dataset:
     )
 
 
-def tripclick(experiment: str) -> Callable[[Paths, Options], Dataset]:
-    """exp1 compares routed-query memories, exp2 document indexes (tripclick_plan.md)."""
+def tripclick(experiment: str, variant: str = "") -> Callable[[Paths, Options], Dataset]:
+    """exp1 compares routed-query memories, exp2 document indexes (tripclick_plan.md).
+
+    ``variant`` picks a rebuilt dataset (install_datasets.py tripclick-variant),
+    e.g. "50k_k30" -> data tripclick_2m_exp1_50k_k30, runs tripclick_exp1_50k_k30_<setup>.
+    """
+
+    suffix = f"_{variant}" if variant else ""
 
     def build(paths: Paths, options: Options) -> Dataset:
-        data_dir = f"{paths.data_root}/tripclick_2m_{experiment}"
+        data_dir = f"{paths.data_root}/tripclick_2m_{experiment}{suffix}"
         if experiment == "exp1":
             # ~50 docs per peer: below the graph size, so an exact scan in every setup.
             description = "TripClick exp1: routed-query memory, ~50 docs per peer"
             extra = ["--document-index", "linear"]
             setups = {
-                "linear_mem": ["--routed-query-memory", "linear", "--max-routed-queries", "100"],
+                "linear_mem": ["--routed-query-memory", "linear", "--max-routed-queries", "300"],
+                "linear_mem_small": ["--routed-query-memory", "linear", "--max-routed-queries", "20"],
                 "bucket_mem": [
                     "--routed-query-memory", "catapult_buckets",
-                    "--catapult-num-hash", "4", "--catapult-bucket-capacity", "6",
+                    "--catapult-num-hash", "5", "--catapult-bucket-capacity", "10",
                 ],
-                "bucket_mem_xl": [
-                                    "--routed-query-memory", "catapult_buckets",
-                                    "--catapult-num-hash", "4", "--catapult-bucket-capacity", "100",
-                                ],
             }
         else:
             description = "TripClick exp2: document index, ~2,000 docs per peer, linear memory 1000"
@@ -252,13 +255,15 @@ def tripclick(experiment: str) -> Callable[[Paths, Options], Dataset]:
                 ],
             }
         max_events = 0 if options.max_events is None else options.max_events
+        if variant:
+            description += f" (variant {variant}, data tripclick_2m_{experiment}{suffix})"
         return Dataset(
-            name=f"tripclick-{experiment}",
+            name=f"tripclick-{experiment}{suffix.replace('_', '-')}",
             description=(
                 f"{description}. Only peers that query within --max-events join, "
                 "so use 0 (all) or a prefix where every peer queries (exp2: 50000)"
             ),
-            name_prefix=f"tripclick_{experiment}",
+            name_prefix=f"tripclick_{experiment}{suffix}",
             data_dir=data_dir,
             arguments=[
                 "--dataset", "tripclick", "--tripclick-dir", data_dir,
@@ -279,6 +284,7 @@ DATASETS: dict[str, Callable[[Paths, Options], Dataset]] = {
     "synthetic": synthetic,
     "amazon": amazon,
     "tripclick-exp1": tripclick("exp1"),
+    "tripclick-exp1-50k-k30": tripclick("exp1", "50k_k30"),
     "tripclick-exp2": tripclick("exp2"),
 }
 
