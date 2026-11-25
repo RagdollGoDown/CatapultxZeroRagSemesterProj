@@ -20,6 +20,7 @@ runai/submit.py synthetic all --seeds 42 43 44          # every setup x every se
 runai/submit.py tripclick-exp2 start_keys --max-events 50000
 runai/submit.py amazon all --dry-run                    # print the runai commands only
 runai/submit.py tripclick-exp2 vamana --tag beam16      # a variant: tripclick_exp2_vamana_beam16
+runai/submit.py uniform-exp1 all                        # exp1's setups on uniformly random data
 ```
 
 One job per (setup, seed). Resources default per dataset and can be overridden
@@ -38,6 +39,7 @@ Every run is stored in `ZeroRAG-data/results/<run name>/seed<N>/`, with run name
 | `tripclick-exp2 vamana --tag beam16` | `tripclick_exp2_vamana_beam16` |
 | `synthetic 1_baseline` | `synthetic_1_baseline_e1000` (`_t<N>` for a trace seed other than 0) |
 | `amazon 1_baseline --aggregate-peers 500` | `amazon_agg500_1_baseline` |
+| `uniform-exp1 bucket_mem` | `uniform_exp1_bucket_mem` |
 
 `--list` shows the name of every setup. Next to the simulation's `metrics.json`
 and `run_manifest.json`, the job writes `run.json` (name, dataset, setup, tag,
@@ -65,6 +67,7 @@ runai/migrate_results.py --apply   # move them, leaving a link at each old path
 | `amazon`         | `ZeroRAG-data/data/amazon/electronics/aggregate_<N>`  | same five |
 | `tripclick-exp1` | `ZeroRAG-data/data/tripclick_2m_exp1`                 | `linear_memory`, `bucket_memory` |
 | `tripclick-exp2` | `ZeroRAG-data/data/tripclick_2m_exp2`                 | `vamana`, `local_catapults`, `start_keys`, `skc_ppeer`, `skc_ppeer_near` |
+| `uniform-exp1`   | `ZeroRAG-data/data/uniform_exp1` (`install_datasets.py uniform --like tripclick_2m_exp1 --name uniform_exp1`) | `linear_mem`, `bucket_mem`, `bucket_mem_xl` (shared with `tripclick-exp1`) |
 
 ### Adding a dataset or a setup
 
