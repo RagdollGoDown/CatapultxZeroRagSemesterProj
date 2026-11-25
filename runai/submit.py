@@ -235,12 +235,12 @@ def tripclick(experiment: str, variant: str = "") -> Callable[[Paths, Options], 
             description = "TripClick exp1: routed-query memory, ~50 docs per peer"
             extra = ["--document-index", "linear"]
             setups = {
-                "linear_mem": ["--routed-query-memory", "linear", "--max-routed-queries", "300"],
-                "linear_mem_small": ["--routed-query-memory", "linear", "--max-routed-queries", "20"],
+                "linear_mem": ["--routed-query-memory", "linear", "--max-routed-queries", "100"],
                 "bucket_mem": [
                     "--routed-query-memory", "catapult_buckets",
-                    "--catapult-num-hash", "5", "--catapult-bucket-capacity", "10",
+                    "--catapult-num-hash", "4", "--catapult-bucket-capacity", "6",
                 ],
+                
             }
         else:
             description = "TripClick exp2: document index, ~2,000 docs per peer, linear memory 1000"
