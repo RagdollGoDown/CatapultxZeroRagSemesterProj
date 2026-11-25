@@ -17,7 +17,6 @@ them back by run name.
     runai/submit.py tripclick-exp2 all --memory 24G
     runai/submit.py tripclick-exp2 vamana --tag beam16   # -> tripclick_exp2_vamana_beam16
     runai/submit.py tripclick-exp1 linear_mem --advertisement-size 0   # -> tripclick_exp1_linear_mem_adv0
-    runai/submit.py tripclick-exp1 all --concentration 10   # data tripclick_2m_exp1_c10 -> tripclick_exp1_linear_mem_c10
 
 From a notebook:
 
@@ -122,7 +121,6 @@ class Options:
     trace_seed: int = 0
     aggregate_peers: int = 1000
     advertisement_size: int | None = None  # None = the dataset's default; 0 = no advertisements
-    concentration: float | None = None  # tripclick-exp1: CRP T*alpha of the dataset; None = the original (1.67)
 
 
 @dataclass
@@ -221,27 +219,28 @@ def amazon(paths: Paths, options: Options) -> Dataset:
     )
 
 
-def tripclick(experiment: str) -> Callable[[Paths, Options], Dataset]:
-    """exp1 compares routed-query memories, exp2 document indexes (tripclick_plan.md)."""
+def tripclick(experiment: str, variant: str = "") -> Callable[[Paths, Options], Dataset]:
+    """exp1 compares routed-query memories, exp2 document indexes (tripclick_plan.md).
+
+    ``variant`` picks a rebuilt dataset (install_datasets.py tripclick-variant),
+    e.g. "50k_k30" -> data tripclick_2m_exp1_50k_k30, runs tripclick_exp1_50k_k30_<setup>.
+    """
+
+    suffix = f"_{variant}" if variant else ""
 
     def build(paths: Paths, options: Options) -> Dataset:
-        # Datasets rebuilt with another topic concentration live in tripclick_2m_exp1_c<N>.
-        concentration = f"_c{options.concentration:g}" if options.concentration is not None else ""
-        data_dir = f"{paths.data_root}/tripclick_2m_{experiment}{concentration}"
+        data_dir = f"{paths.data_root}/tripclick_2m_{experiment}{suffix}"
         if experiment == "exp1":
             # ~50 docs per peer: below the graph size, so an exact scan in every setup.
             description = "TripClick exp1: routed-query memory, ~50 docs per peer"
             extra = ["--document-index", "linear"]
             setups = {
-                "linear_mem": ["--routed-query-memory", "linear", "--max-routed-queries", "100"],
+                "linear_mem": ["--routed-query-memory", "linear", "--max-routed-queries", "300"],
+                "linear_mem_small": ["--routed-query-memory", "linear", "--max-routed-queries", "20"],
                 "bucket_mem": [
                     "--routed-query-memory", "catapult_buckets",
-                    "--catapult-num-hash", "4", "--catapult-bucket-capacity", "6",
+                    "--catapult-num-hash", "5", "--catapult-bucket-capacity", "10",
                 ],
-                "bucket_mem_xl": [
-                                    "--routed-query-memory", "catapult_buckets",
-                                    "--catapult-num-hash", "4", "--catapult-bucket-capacity", "100",
-                                ],
             }
         else:
             description = "TripClick exp2: document index, ~2,000 docs per peer, linear memory 1000"
@@ -256,14 +255,15 @@ def tripclick(experiment: str) -> Callable[[Paths, Options], Dataset]:
                 ],
             }
         max_events = 0 if options.max_events is None else options.max_events
+        if variant:
+            description += f" (variant {variant}, data tripclick_2m_{experiment}{suffix})"
         return Dataset(
-            name=f"tripclick-{experiment}",
+            name=f"tripclick-{experiment}{suffix.replace('_', '-')}",
             description=(
                 f"{description}. Only peers that query within --max-events join, "
                 "so use 0 (all) or a prefix where every peer queries (exp2: 50000)"
             ),
-            name_prefix=f"tripclick_{experiment}",
-            name_suffix=concentration,
+            name_prefix=f"tripclick_{experiment}{suffix}",
             data_dir=data_dir,
             arguments=[
                 "--dataset", "tripclick", "--tripclick-dir", data_dir,
@@ -284,6 +284,10 @@ DATASETS: dict[str, Callable[[Paths, Options], Dataset]] = {
     "synthetic": synthetic,
     "amazon": amazon,
     "tripclick-exp1": tripclick("exp1"),
+    "tripclick-exp1-50k-k30": tripclick("exp1", "50k_k30"),
+    "tripclick-exp1-c5": tripclick("exp1", "c5"),  # topic concentration T*alpha = 5
+    "tripclick-exp1-c10": tripclick("exp1", "c10"),  # topic concentration T*alpha = 10
+    "tripclick-exp1-c20": tripclick("exp1", "c20"),  # topic concentration T*alpha = 20
     "tripclick-exp2": tripclick("exp2"),
 }
 
@@ -387,7 +391,6 @@ def submit(
     aggregate_peers: int = 1000,
     metrics_window: int = 1000,
     advertisement_size: int | None = None,
-    concentration: float | None = None,
     tag: str | None = None,
     overwrite: bool = False,
     resources: Resources | None = None,
@@ -398,9 +401,8 @@ def submit(
 
     Results go to ZeroRAG-data/results/<run name>/seed<N>/; ``tag`` is appended to
     the run name to tell variants apart. An ``advertisement_size`` other than the
-    dataset's default adds ``_adv<N>`` to the run name. ``concentration`` (tripclick-exp1
-    only) selects the dataset tripclick_2m_exp1_c<N> and adds ``_c<N>`` to the run name.
-    Existing results are never replaced unless ``overwrite`` is set.
+    dataset's default adds ``_adv<N>`` to the run name. Existing results are never
+    replaced unless ``overwrite`` is set.
     """
 
     if dataset_name not in DATASETS:
@@ -409,13 +411,11 @@ def submit(
         raise SystemExit(f"tag '{tag}' may only hold lowercase letters, digits, '_' and '-'")
     if advertisement_size is not None and advertisement_size < 0:
         raise SystemExit("advertisement size must be >= 0 (0 = no advertisements)")
-    if concentration is not None and dataset_name != "tripclick-exp1":
-        raise SystemExit("--concentration only applies to tripclick-exp1")
     settings = load_settings()
     paths = Paths.for_user(settings["RCP_USER"], repo_dir or settings.get("REPO_DIR"))
     options = Options(
         max_events=max_events, trace_seed=trace_seed, aggregate_peers=aggregate_peers,
-        advertisement_size=advertisement_size, concentration=concentration,
+        advertisement_size=advertisement_size,
     )
     dataset = DATASETS[dataset_name](paths, options)
     dataset.metrics_window = metrics_window
@@ -494,9 +494,6 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--advertisement-size", type=int,
                         help="docs each peer advertises to its neighbors; 0 = no advertisements "
                              "(default: the dataset's, see --list); other values add _adv<N> to the run name")
-    parser.add_argument("--concentration", type=float,
-                        help="tripclick-exp1: use the dataset rebuilt with this topic concentration T*alpha "
-                             "(tripclick_2m_exp1_c<N>, e.g. 5, 10, 20); adds _c<N> to the run name")
     parser.add_argument("--tag", help="suffix for the run name, e.g. beam16 -> tripclick_exp2_vamana_beam16")
     parser.add_argument("--overwrite", action="store_true", help="replace existing results of the same run and seed")
     parser.add_argument("--cpu")
@@ -521,7 +518,6 @@ def main(argv: list[str] | None = None) -> None:
         aggregate_peers=args.aggregate_peers,
         metrics_window=args.metrics_window,
         advertisement_size=args.advertisement_size,
-        concentration=args.concentration,
         tag=args.tag,
         overwrite=args.overwrite,
         resources=Resources(args.cpu, args.cpu_limit, args.memory, args.memory_limit),
