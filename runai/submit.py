@@ -17,6 +17,7 @@ them back by run name.
     runai/submit.py tripclick-exp2 all --memory 24G
     runai/submit.py tripclick-exp2 vamana --tag beam16   # -> tripclick_exp2_vamana_beam16
     runai/submit.py tripclick-exp1 linear_mem --advertisement-size 0   # -> tripclick_exp1_linear_mem_adv0
+    runai/submit.py uniform-exp1 all                    # -> uniform_exp1_linear_mem, ...
 
 From a notebook:
 
@@ -219,6 +220,28 @@ def amazon(paths: Paths, options: Options) -> Dataset:
     )
 
 
+# exp1 compares routed-query memories with ~50 docs per peer: below the graph
+# size, so an exact scan in every setup. Shared by every dataset that runs exp1.
+EXP1_ARGUMENTS = ["--document-index", "linear"]
+EXP1_SETUPS: dict[str, list[str]] = {
+    "linear_mem": ["--routed-query-memory", "linear", "--max-routed-queries", "100"],
+    "bucket_mem": [
+        "--routed-query-memory", "catapult_buckets",
+        "--catapult-num-hash", "4", "--catapult-bucket-capacity", "6",
+    ],
+    "bucket_mem_xl": [
+        "--routed-query-memory", "catapult_buckets",
+        "--catapult-num-hash", "4", "--catapult-bucket-capacity", "100",
+    ],
+}
+
+
+# TripClick's advertisement size; the uniform datasets use it too, so only the data differs.
+TRIPCLICK_ADVERTISEMENT_SIZE = 32
+
+def exp1_setups() -> dict[str, list[str]]:
+    return {setup: list(arguments) for setup, arguments in EXP1_SETUPS.items()}
+
 def tripclick(experiment: str, variant: str = "") -> Callable[[Paths, Options], Dataset]:
     """exp1 compares routed-query memories, exp2 document indexes (tripclick_plan.md).
 
@@ -231,17 +254,9 @@ def tripclick(experiment: str, variant: str = "") -> Callable[[Paths, Options], 
     def build(paths: Paths, options: Options) -> Dataset:
         data_dir = f"{paths.data_root}/tripclick_2m_{experiment}{suffix}"
         if experiment == "exp1":
-            # ~50 docs per peer: below the graph size, so an exact scan in every setup.
             description = "TripClick exp1: routed-query memory, ~50 docs per peer"
-            extra = ["--document-index", "linear"]
-            setups = {
-                "linear_mem": ["--routed-query-memory", "linear", "--max-routed-queries", "100"],
-                "bucket_mem": [
-                    "--routed-query-memory", "catapult_buckets",
-                    "--catapult-num-hash", "4", "--catapult-bucket-capacity", "6",
-                ],
-                
-            }
+            extra = EXP1_ARGUMENTS
+            setups = exp1_setups()
         else:
             description = "TripClick exp2: document index, ~2,000 docs per peer, linear memory 1000"
             extra = ["--routed-query-memory", "linear", "--max-routed-queries", "1000"]
@@ -272,12 +287,38 @@ def tripclick(experiment: str, variant: str = "") -> Callable[[Paths, Options], 
             ],
             setups=setups,
             max_events=max_events,
-            advertisement_size=32,
+            advertisement_size=TRIPCLICK_ADVERTISEMENT_SIZE,
             cpu="2", cpu_limit="4", memory="16G", memory_limit="32G",
             required_file=f"{data_dir}/tripclick_precompute_summary.json",
         )
 
     return build
+
+
+def uniform_exp1(paths: Paths, options: Options) -> Dataset:
+    """exp1's setups on uniformly random data: no locality to exploit."""
+
+    data_dir = f"{paths.data_root}/uniform_exp1"
+    return Dataset(
+        name="uniform-exp1",
+        description=(
+            "Uniform random exp1: tripclick-exp1's setups on random [-1, 1]^768 documents and queries, "
+            "one owner per document, no repeated queries. Generate first with: python "
+            "install_datasets.py uniform --like tripclick_2m_exp1 --name uniform_exp1"
+        ),
+        name_prefix="uniform_exp1",
+        data_dir=data_dir,
+        arguments=[
+            "--dataset", "uniform", "--uniform-dir", data_dir,
+            "--query-log-mode", "window",
+            *EXP1_ARGUMENTS,
+        ],
+        setups=exp1_setups(),
+        max_events=0 if options.max_events is None else options.max_events,
+        advertisement_size=TRIPCLICK_ADVERTISEMENT_SIZE,
+        cpu="2", cpu_limit="4", memory="16G", memory_limit="32G",
+        required_file=f"{data_dir}/uniform_precompute_summary.json",
+    )
 
 
 DATASETS: dict[str, Callable[[Paths, Options], Dataset]] = {
@@ -289,6 +330,7 @@ DATASETS: dict[str, Callable[[Paths, Options], Dataset]] = {
     "tripclick-exp1-c10": tripclick("exp1", "c10"),  # topic concentration T*alpha = 10
     "tripclick-exp1-c20": tripclick("exp1", "c20"),  # topic concentration T*alpha = 20
     "tripclick-exp2": tripclick("exp2"),
+    "uniform-exp1": uniform_exp1,
 }
 
 
