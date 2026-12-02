@@ -45,7 +45,6 @@ TRIPCLICK_PARAMETERS: tuple[tuple[str, str, type], ...] = (
     ("concentration", "concentration_T_alpha", float),
     ("topic-choice", "topic_choice", str),
     ("inventory-mode", "inventory_mode", str),
-    ("docs-per-peer", "docs_per_peer", int),
     ("distractors-per-peer", "distractors_per_peer", int),
     ("distractor-rank-start", "distractor_rank_start", int),
     ("distractor-rank-end", "distractor_rank_end", int),
@@ -55,7 +54,6 @@ TRIPCLICK_PARAMETERS: tuple[tuple[str, str, type], ...] = (
 # predate inventory_mode, and each mode records only its own inventory parameters
 TRIPCLICK_FALLBACKS: dict[str, object] = {
     "inventory_mode": "targets",
-    "docs_per_peer": 500,
     "distractors_per_peer": 500,
     "distractor_rank_start": 11,
     "distractor_rank_end": 100,
@@ -176,6 +174,8 @@ def tripclick_variant(zerorag: ZeroRagAdapter, options: argparse.Namespace) -> N
     if not summary_path.is_file():
         raise ZeroRagAdapterError(f"{summary_path} not found; is {options.source} a TripClick dataset?")
     source = json.loads(summary_path.read_text(encoding="utf-8"))["parameters"]
+    if "distractors_per_peer" not in source and "docs_per_peer" in source:
+        source = {**source, "distractors_per_peer": source["docs_per_peer"]}
 
     original = {
         flag: source[key] if key in source else TRIPCLICK_FALLBACKS[key] for flag, key, _ in TRIPCLICK_PARAMETERS
