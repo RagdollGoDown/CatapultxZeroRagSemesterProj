@@ -239,16 +239,20 @@ EXP1_SETUPS: dict[str, list[str]] = {
 # TripClick's advertisement size; the uniform datasets use it too, so only the data differs.
 TRIPCLICK_ADVERTISEMENT_SIZE = 32
 
-
 def exp1_setups() -> dict[str, list[str]]:
     return {setup: list(arguments) for setup, arguments in EXP1_SETUPS.items()}
 
+def tripclick(experiment: str, variant: str = "") -> Callable[[Paths, Options], Dataset]:
+    """exp1 compares routed-query memories, exp2 document indexes (tripclick_plan.md).
 
-def tripclick(experiment: str) -> Callable[[Paths, Options], Dataset]:
-    """exp1 compares routed-query memories, exp2 document indexes (tripclick_plan.md)."""
+    ``variant`` picks a rebuilt dataset (install_datasets.py tripclick-variant),
+    e.g. "50k_k30" -> data tripclick_2m_exp1_50k_k30, runs tripclick_exp1_50k_k30_<setup>.
+    """
+
+    suffix = f"_{variant}" if variant else ""
 
     def build(paths: Paths, options: Options) -> Dataset:
-        data_dir = f"{paths.data_root}/tripclick_2m_{experiment}"
+        data_dir = f"{paths.data_root}/tripclick_2m_{experiment}{suffix}"
         if experiment == "exp1":
             description = "TripClick exp1: routed-query memory, ~50 docs per peer"
             extra = EXP1_ARGUMENTS
@@ -266,13 +270,15 @@ def tripclick(experiment: str) -> Callable[[Paths, Options], Dataset]:
                 ],
             }
         max_events = 0 if options.max_events is None else options.max_events
+        if variant:
+            description += f" (variant {variant}, data tripclick_2m_{experiment}{suffix})"
         return Dataset(
-            name=f"tripclick-{experiment}",
+            name=f"tripclick-{experiment}{suffix.replace('_', '-')}",
             description=(
                 f"{description}. Only peers that query within --max-events join, "
                 "so use 0 (all) or a prefix where every peer queries (exp2: 50000)"
             ),
-            name_prefix=f"tripclick_{experiment}",
+            name_prefix=f"tripclick_{experiment}{suffix}",
             data_dir=data_dir,
             arguments=[
                 "--dataset", "tripclick", "--tripclick-dir", data_dir,
@@ -319,6 +325,10 @@ DATASETS: dict[str, Callable[[Paths, Options], Dataset]] = {
     "synthetic": synthetic,
     "amazon": amazon,
     "tripclick-exp1": tripclick("exp1"),
+    "tripclick-exp1-50k-k30": tripclick("exp1", "50k_k30"),
+    "tripclick-exp1-c5": tripclick("exp1", "c5"),  # topic concentration T*alpha = 5
+    "tripclick-exp1-c10": tripclick("exp1", "c10"),  # topic concentration T*alpha = 10
+    "tripclick-exp1-c20": tripclick("exp1", "c20"),  # topic concentration T*alpha = 20
     "tripclick-exp2": tripclick("exp2"),
     "uniform-exp1": uniform_exp1,
 }

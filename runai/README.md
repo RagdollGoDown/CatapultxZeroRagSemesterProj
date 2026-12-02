@@ -21,7 +21,12 @@ runai/submit.py tripclick-exp2 start_keys --max-events 50000
 runai/submit.py amazon all --dry-run                    # print the runai commands only
 runai/submit.py tripclick-exp2 vamana --tag beam16      # a variant: tripclick_exp2_vamana_beam16
 runai/submit.py uniform-exp1 all                        # exp1's setups on uniformly random data
+runai/submit.py tripclick-exp1-c10 all                  # exp1 rebuilt with T*alpha = 10 (data tripclick_2m_exp1_c10)
 ```
+
+`tripclick-exp1-c5`, `-c10` and `-c20` run exp1's setups on the datasets rebuilt
+with that topic concentration, `tripclick_2m_exp1_c<N>` (see
+`tripclick_datasets.md`); run names are e.g. `tripclick_exp1_c10_linear_mem`.
 
 One job per (setup, seed). Resources default per dataset and can be overridden
 with `--cpu`, `--cpu-limit`, `--memory`, `--memory-limit`. `--metrics-window`
