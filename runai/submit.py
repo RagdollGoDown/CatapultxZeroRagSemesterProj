@@ -284,6 +284,7 @@ DATASETS: dict[str, Callable[[Paths, Options], Dataset]] = {
     "synthetic": synthetic,
     "amazon": amazon,
     "tripclick-exp1": tripclick("exp1"),
+    "tripclick-exp1-k30": tripclick("exp1", "k30"),  # original 10k-peer exp1 with relevant_k = 30
     "tripclick-exp1-50k-k30": tripclick("exp1", "50k_k30"),
     "tripclick-exp1-c5": tripclick("exp1", "c5"),  # topic concentration T*alpha = 5
     "tripclick-exp1-c10": tripclick("exp1", "c10"),  # topic concentration T*alpha = 10
