@@ -43,11 +43,22 @@ TRIPCLICK_PARAMETERS: tuple[tuple[str, str, type], ...] = (
     ("queries-per-peer", "queries_per_peer", int),
     ("concentration", "concentration_T_alpha", float),
     ("topic-choice", "topic_choice", str),
+    ("inventory-mode", "inventory_mode", str),
+    ("docs-per-peer", "docs_per_peer", int),
     ("distractors-per-peer", "distractors_per_peer", int),
     ("distractor-rank-start", "distractor_rank_start", int),
     ("distractor-rank-end", "distractor_rank_end", int),
     ("seed", "seed", int),
 )
+# precompute_tripclick.py defaults, for keys a summary may not record: older summaries
+# predate inventory_mode, and each mode records only its own inventory parameters
+TRIPCLICK_FALLBACKS: dict[str, object] = {
+    "inventory_mode": "targets",
+    "docs_per_peer": 500,
+    "distractors_per_peer": 500,
+    "distractor_rank_start": 11,
+    "distractor_rank_end": 100,
+}
 GROUND_TRUTH_FILES = ("gt_meta.json", "gt_ids.npy", "gt_scores.npy")
 
 
@@ -152,7 +163,9 @@ def tripclick_variant(zerorag: ZeroRagAdapter, options: argparse.Namespace) -> N
         raise ZeroRagAdapterError(f"{summary_path} not found; is {options.source} a TripClick dataset?")
     source = json.loads(summary_path.read_text(encoding="utf-8"))["parameters"]
 
-    original = {flag: source[key] for flag, key, _ in TRIPCLICK_PARAMETERS}
+    original = {
+        flag: source[key] if key in source else TRIPCLICK_FALLBACKS[key] for flag, key, _ in TRIPCLICK_PARAMETERS
+    }
     values = dict(original)
     for flag in original:
         override = getattr(options, flag.replace("-", "_"))
