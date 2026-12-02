@@ -7,6 +7,7 @@ resolver looks.  Run steps from a terminal::
     python install_datasets.py amazon-download amazon-precompute amazon-embed
     python install_datasets.py tripclick-variant --source tripclick_2m_exp1_50k \
         --name tripclick_2m_exp1_50k_k30 --relevant-k 30
+    python install_datasets.py uniform --like tripclick_2m_exp1 --name uniform_exp1
 
 or from ``install_datasets.ipynb``, which runs each step detached in tmux.
 """
@@ -60,6 +61,19 @@ TRIPCLICK_FALLBACKS: dict[str, object] = {
     "distractor_rank_end": 100,
 }
 GROUND_TRUTH_FILES = ("gt_meta.json", "gt_ids.npy", "gt_scores.npy")
+# uniform builds a uniformly random dataset (precompute_uniform.py) sized like a
+# TripClick one. Each entry: precompute_uniform.py option, and how to read it
+# from that dataset's tripclick_precompute_summary.json
+UNIFORM_STEP = "uniform"
+UNIFORM_SIZES: tuple[tuple[str, Callable[[dict], int]], ...] = (
+    ("num-peers", lambda summary: summary["parameters"]["num_peers"]),
+    ("queries-per-peer", lambda summary: summary["parameters"]["queries_per_peer"]),
+    ("docs-per-peer", lambda summary: round(summary["docs_per_peer"]["mean"])),
+    ("gt-k", lambda summary: summary["parameters"]["gt_k"]),
+    ("relevant-k", lambda summary: summary["parameters"]["relevant_k"]),
+    ("seed", lambda summary: summary["parameters"]["seed"]),
+)
+UNIFORM_REQUIRED_WITHOUT_LIKE = ("num-peers", "queries-per-peer", "docs-per-peer")
 
 
 def data_root() -> Path:
@@ -202,6 +216,50 @@ def tripclick_variant(zerorag: ZeroRagAdapter, options: argparse.Namespace) -> N
     zerorag.run_script("precompute_tripclick.py", arguments)
 
 
+def uniform(zerorag: ZeroRagAdapter, options: argparse.Namespace) -> None:
+    """Run precompute_uniform.py with --like's sizes, minus the overrides."""
+
+    if not options.name:
+        raise ZeroRagAdapterError(f"{UNIFORM_STEP} needs --name")
+    output_dir = data_root() / options.name
+    values: dict[str, int] = {}
+    if options.like:
+        summary_path = data_root() / options.like / "tripclick_precompute_summary.json"
+        if not summary_path.is_file():
+            raise ZeroRagAdapterError(f"{summary_path} not found; is {options.like} a TripClick dataset?")
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        values = {flag: read(summary) for flag, read in UNIFORM_SIZES}
+    for flag in (*(flag for flag, _ in UNIFORM_SIZES), "dim"):
+        override = getattr(options, flag.replace("-", "_"))
+        if override is not None:
+            values[flag] = override
+    missing = [flag for flag in UNIFORM_REQUIRED_WITHOUT_LIKE if flag not in values]
+    if missing:
+        raise ZeroRagAdapterError(
+            f"{UNIFORM_STEP} needs --like, or {', '.join('--' + flag for flag in missing)}"
+        )
+
+    dim = values.get("dim", 768)
+    peers = values["num-peers"]
+    docs, queries = peers * values["docs-per-peer"], peers * values["queries-per-peer"]
+    print(
+        f"{options.like or 'given sizes'} -> {options.name}: {docs:,} documents and {queries:,} queries "
+        f"({peers:,} peers), dim {dim}, about {(docs + queries) * dim * 4 / 1e9:.1f} GB of vectors in memory",
+        flush=True,
+    )
+    arguments = ["--output-dir", str(output_dir)]
+    for flag, value in values.items():
+        arguments += [f"--{flag}", str(value)]
+    zerorag.run_script("precompute_uniform.py", arguments)
+
+
+# Steps that take options besides the step name
+OPTION_STEPS: dict[str, Callable[[ZeroRagAdapter, argparse.Namespace], None]] = {
+    TRIPCLICK_VARIANT_STEP: tripclick_variant,
+    UNIFORM_STEP: uniform,
+}
+
+
 STEPS: dict[str, Callable[[ZeroRagAdapter], None]] = {
     "amazon-download": amazon_download,
     "amazon-precompute": amazon_precompute,
@@ -216,7 +274,7 @@ STEPS: dict[str, Callable[[ZeroRagAdapter], None]] = {
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("steps", nargs="+", choices=[*sorted(STEPS), TRIPCLICK_VARIANT_STEP])
+    parser.add_argument("steps", nargs="+", choices=[*sorted(STEPS), *OPTION_STEPS])
     variant = parser.add_argument_group(
         TRIPCLICK_VARIANT_STEP, "rebuild a TripClick dataset; unset options keep the source's value"
     )
@@ -224,13 +282,23 @@ def main() -> None:
     variant.add_argument("--name", help="new dataset folder under the data root")
     for flag, _, kind in TRIPCLICK_PARAMETERS:
         variant.add_argument(f"--{flag}", type=kind)
+    uniform_options = parser.add_argument_group(
+        UNIFORM_STEP,
+        "build a uniformly random dataset into --name; also takes --num-peers, --queries-per-peer, "
+        "--gt-k, --relevant-k and --seed, which override the --like dataset's",
+    )
+    uniform_options.add_argument("--like", help="TripClick dataset folder to copy the sizes from, e.g. tripclick_2m_exp1")
+    uniform_options.add_argument("--docs-per-peer", type=int, help="default: --like's mean docs per peer, rounded")
+    uniform_options.add_argument("--dim", type=int, help="embedding dimension (default 768, as MedCPT)")
     args = parser.parse_args()
+    if len([step for step in args.steps if step in OPTION_STEPS]) > 1:
+        parser.error(f"run {' and '.join(OPTION_STEPS)} in separate calls: they share --name and the size options")
 
     zerorag = ZeroRagAdapter(zerorag_root=ZERORAG_ROOT)
     for step in args.steps:
         print(f"=== {step} -> {data_root()}", flush=True)
-        if step == TRIPCLICK_VARIANT_STEP:
-            tripclick_variant(zerorag, args)
+        if step in OPTION_STEPS:
+            OPTION_STEPS[step](zerorag, args)
         else:
             STEPS[step](zerorag)
 
