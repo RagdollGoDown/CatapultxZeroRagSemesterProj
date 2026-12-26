@@ -7,6 +7,8 @@ resolver looks.  Run steps from a terminal::
     python install_datasets.py amazon-download amazon-precompute amazon-embed
     python install_datasets.py tripclick-variant --source tripclick_2m_exp1_50k \
         --name tripclick_2m_exp1_50k_k30 --relevant-k 30
+    python install_datasets.py tripclick-variant --source tripclick_2m_exp1 \
+        --name tripclick_2m_exp1_hot_r10 --hot-topic random --hot-holders 10
     python install_datasets.py uniform --like tripclick_2m_exp1 --name uniform_exp1
 
 or from ``install_datasets.ipynb``, which runs each step detached in tmux.
@@ -58,6 +60,17 @@ TRIPCLICK_FALLBACKS: dict[str, object] = {
     "distractor_rank_start": 11,
     "distractor_rank_end": 100,
 }
+# Hot-topic burst (precompute_tripclick.py --hot-topic): off unless --hot-topic is given
+# or the source has one, so a variant of a hot dataset keeps its burst; --hot-topic none
+# drops it. The source summary records these only when its burst was on.
+TRIPCLICK_HOT_PARAMETERS: tuple[tuple[str, str, type], ...] = (
+    ("hot-topic", "hot_topic", str),
+    ("hot-start-fraction", "hot_start_fraction", float),
+    ("hot-end-fraction", "hot_end_fraction", float),
+    ("hot-query-fraction", "hot_query_fraction", float),
+    ("hot-holders", "hot_holders", int),
+    ("hot-max-docs", "hot_max_docs", int),
+)
 GROUND_TRUTH_FILES = ("gt_meta.json", "gt_ids.npy", "gt_scores.npy")
 # uniform builds a uniformly random dataset (precompute_uniform.py) sized like a
 # TripClick one. Each entry: precompute_uniform.py option, and how to read it
@@ -188,7 +201,20 @@ def tripclick_variant(zerorag: ZeroRagAdapter, options: argparse.Namespace) -> N
     # Distractors must rank below the relevant docs; unless set, start just past relevant_k
     if options.distractor_rank_start is None:
         values["distractor-rank-start"] = max(values["distractor-rank-start"], values["relevant-k"] + 1)
+    hot_original = {flag: source[key] for flag, key, _ in TRIPCLICK_HOT_PARAMETERS if key in source}
+    hot_values = dict(hot_original)
+    for flag, _, _ in TRIPCLICK_HOT_PARAMETERS:
+        override = getattr(options, flag.replace("-", "_"))
+        if override is not None:
+            hot_values[flag] = override
+    if str(hot_values.get("hot-topic", "none")).lower() == "none":
+        given = [flag for flag, _, _ in TRIPCLICK_HOT_PARAMETERS[1:] if getattr(options, flag.replace("-", "_")) is not None]
+        if given:
+            raise ZeroRagAdapterError(f"--{', --'.join(given)} need --hot-topic random (or a topic id)")
+        hot_values = {}
     changed = {flag: value for flag, value in values.items() if value != original[flag]}
+    changed.update({flag: value for flag, value in hot_values.items() if hot_original.get(flag) != value})
+    changed.update({flag: "off" for flag in hot_original.keys() - hot_values.keys()})
     print(f"{options.source} -> {options.name}, changed: {changed or 'nothing'}", flush=True)
 
     # The ground-truth cache key is the query/doc sources, num_queries and gt_k, so
@@ -211,7 +237,7 @@ def tripclick_variant(zerorag: ZeroRagAdapter, options: argparse.Namespace) -> N
         "--doc-limit", str(source["doc_count"]),
         "--output-dir", str(output_dir),
     ]
-    for flag, value in values.items():
+    for flag, value in {**values, **hot_values}.items():
         arguments += [f"--{flag}", str(value)]
     zerorag.run_script("precompute_tripclick.py", arguments)
 
@@ -282,6 +308,14 @@ def main() -> None:
     variant.add_argument("--name", help="new dataset folder under the data root")
     for flag, _, kind in TRIPCLICK_PARAMETERS:
         variant.add_argument(f"--{flag}", type=kind)
+    hot = parser.add_argument_group(
+        "hot topic",
+        "tripclick-variant only: a flash-crowd burst of one topic's queries (see precompute_tripclick.py "
+        "--help). --hot-topic random picks a small topic, the same one for a given seed; none drops a "
+        "source's burst",
+    )
+    for flag, _, kind in TRIPCLICK_HOT_PARAMETERS:
+        hot.add_argument(f"--{flag}", type=kind)
     uniform_options = parser.add_argument_group(
         UNIFORM_STEP,
         "build a uniformly random dataset into --name; also takes --num-peers, --queries-per-peer, "
