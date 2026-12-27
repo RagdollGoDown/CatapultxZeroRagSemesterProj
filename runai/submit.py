@@ -229,10 +229,6 @@ EXP1_SETUPS: dict[str, list[str]] = {
         "--routed-query-memory", "catapult_buckets",
         "--catapult-num-hash", "4", "--catapult-bucket-capacity", "6",
     ],
-    "bucket_mem_xl": [
-        "--routed-query-memory", "catapult_buckets",
-        "--catapult-num-hash", "4", "--catapult-bucket-capacity", "100",
-    ],
 }
 
 
