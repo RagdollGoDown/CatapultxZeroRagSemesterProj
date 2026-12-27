@@ -242,11 +242,13 @@ TRIPCLICK_ADVERTISEMENT_SIZE = 32
 def exp1_setups() -> dict[str, list[str]]:
     return {setup: list(arguments) for setup, arguments in EXP1_SETUPS.items()}
 
-def tripclick(experiment: str, variant: str = "") -> Callable[[Paths, Options], Dataset]:
+def tripclick(experiment: str, variant: str = "", hot: bool = False) -> Callable[[Paths, Options], Dataset]:
     """exp1 compares routed-query memories, exp2 document indexes (tripclick_plan.md).
 
     ``variant`` picks a rebuilt dataset (install_datasets.py tripclick-variant),
     e.g. "50k_k30" -> data tripclick_2m_exp1_50k_k30, runs tripclick_exp1_50k_k30_<setup>.
+    ``hot`` marks a variant built with --hot-topic: those runs keep the full per-query
+    log and the topic labels, so recall can be split into hot and other queries per phase.
     """
 
     suffix = f"_{variant}" if variant else ""
@@ -272,6 +274,16 @@ def tripclick(experiment: str, variant: str = "") -> Callable[[Paths, Options], 
         max_events = 0 if options.max_events is None else options.max_events
         if variant:
             description += f" (variant {variant}, data tripclick_2m_{experiment}{suffix})"
+        query_log = ["--query-log-mode", "window"]
+        if hot:
+            description += (
+                ". Hot-topic burst at 40-60% of the trace: keep --max-events 0. Build it with the "
+                "'TripClick hot topic' cell of src/install_datasets.ipynb. Writes query_log.jsonl "
+                "(about 1.5 KB per query) instead of metrics_windows.jsonl"
+            )
+            # Every query's result plus its phase / hot label (query_topics.csv.gz), and
+            # topic_metrics.json with hot vs other totals.
+            query_log = ["--query-log-mode", "full", "--topic-metadata", f"{data_dir}/query_topics.csv.gz"]
         return Dataset(
             name=f"tripclick-{experiment}{suffix.replace('_', '-')}",
             description=(
@@ -282,7 +294,7 @@ def tripclick(experiment: str, variant: str = "") -> Callable[[Paths, Options], 
             data_dir=data_dir,
             arguments=[
                 "--dataset", "tripclick", "--tripclick-dir", data_dir,
-                "--query-log-mode", "window",
+                *query_log,
                 *extra,
             ],
             setups=setups,
@@ -321,6 +333,10 @@ def uniform_exp1(paths: Paths, options: Options) -> Dataset:
     )
 
 
+# R, the peers holding the hot topic's documents, of each hot-topic dataset
+# tripclick_2m_exp1_hot_r<R> (src/install_datasets.ipynb, "TripClick hot topic").
+HOT_TOPIC_HOLDERS = (1, 5, 10, 25, 50)
+
 DATASETS: dict[str, Callable[[Paths, Options], Dataset]] = {
     "synthetic": synthetic,
     "amazon": amazon,
@@ -330,6 +346,7 @@ DATASETS: dict[str, Callable[[Paths, Options], Dataset]] = {
     "tripclick-exp1-c5": tripclick("exp1", "c5"),  # topic concentration T*alpha = 5
     "tripclick-exp1-c10": tripclick("exp1", "c10"),  # topic concentration T*alpha = 10
     "tripclick-exp1-c20": tripclick("exp1", "c20"),  # topic concentration T*alpha = 20
+    **{f"tripclick-exp1-hot-r{holders}": tripclick("exp1", f"hot_r{holders}", hot=True) for holders in HOT_TOPIC_HOLDERS},
     "tripclick-exp2": tripclick("exp2"),
     "uniform-exp1": uniform_exp1,
 }

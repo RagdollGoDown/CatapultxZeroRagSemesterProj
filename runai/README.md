@@ -28,6 +28,27 @@ runai/submit.py tripclick-exp1-c10 all                  # exp1 rebuilt with T*al
 with that topic concentration, `tripclick_2m_exp1_c<N>` (see
 `tripclick_datasets.md`); run names are e.g. `tripclick_exp1_c10_linear_mem`.
 
+### Hot topic (flash crowd)
+
+`tripclick-exp1-hot-r1`, `-r5`, `-r10`, `-r25` and `-r50` run exp1's setups on
+`tripclick_2m_exp1_hot_r<R>`. In those datasets, one small topic's documents move
+to R holders at 40% of the trace, and 30% of the queries between 40% and 60% ask
+that topic. Build them with the "TripClick hot topic" cell of
+`src/install_datasets.ipynb`, or one at a time:
+
+```bash
+python src/install_datasets.py tripclick-variant --source tripclick_2m_exp1 \
+    --name tripclick_2m_exp1_hot_r10 --hot-topic random --hot-holders 10
+runai/submit.py tripclick-exp1-hot-r10 all --seeds 42 43 44   # -> tripclick_exp1_hot_r10_linear_mem, ...
+```
+
+Keep `--max-events` at 0, because the burst only starts at 40% of the trace.
+These runs write the full `query_log.jsonl` (about 1.5 KB per query) and
+`topic_metrics.json` instead of `metrics_windows.jsonl`. Every query carries its
+`phase` (pre/burst/post) and `is_drift_topic` label in the dataset's
+`query_topics.csv.gz`, so recall can be split into hot and other queries per phase.
+`runs.plot_windows` does not read these runs.
+
 One job per (setup, seed). Resources default per dataset and can be overridden
 with `--cpu`, `--cpu-limit`, `--memory`, `--memory-limit`. `--metrics-window`
 (default 1000) sets the rolling-metrics window for every dataset.
@@ -71,6 +92,7 @@ runai/migrate_results.py --apply   # move them, leaving a link at each old path
 | `synthetic`      | `ZeroRAG…/data/synthetic_large` (shuffled trace from `src/lab.ipynb`) | `1_baseline` … `5_baseline_vamana` |
 | `amazon`         | `ZeroRAG-data/data/amazon/electronics/aggregate_<N>`  | same five |
 | `tripclick-exp1` | `ZeroRAG-data/data/tripclick_2m_exp1`                 | `linear_memory`, `bucket_memory` |
+| `tripclick-exp1-hot-r<R>` | `ZeroRAG-data/data/tripclick_2m_exp1_hot_r<R>`, R in 1, 5, 10, 25, 50 (`install_datasets.py tripclick-variant --hot-topic random --hot-holders <R>`) | `linear_mem`, `bucket_mem`, `bucket_mem_xl` (shared with `tripclick-exp1`) |
 | `tripclick-exp2` | `ZeroRAG-data/data/tripclick_2m_exp2`                 | `vamana`, `local_catapults`, `start_keys`, `skc_ppeer`, `skc_ppeer_near` |
 | `uniform-exp1`   | `ZeroRAG-data/data/uniform_exp1` (`install_datasets.py uniform --like tripclick_2m_exp1 --name uniform_exp1`) | `linear_mem`, `bucket_mem`, `bucket_mem_xl` (shared with `tripclick-exp1`) |
 
