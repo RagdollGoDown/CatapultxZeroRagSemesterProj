@@ -152,7 +152,7 @@ def catalog(pattern: str = "*", root: Path | None = None) -> pd.DataFrame:
 COLUMNS = {
     "executed": ("executed_queries", 0),
     "recall@1": ("overall_recall", 6),
-    "recall@10": ("overall_retrieval_recall", 4),
+    "recall@k": ("overall_retrieval_recall", 4),
     "any hit": ("overall_recall", 3),
     "cycles": ("overall_avg_cycles", 2),
     "req. to 1st": ("overall_avg_requests_until_first_relevant", 2),
@@ -174,11 +174,11 @@ COLUMNS = {
     "start-key lookups": ("overall_avg_start_key_lookups", 1),
 }
 PRESETS = {
-    "default": ["recall@1", "recall@10", "any hit", "cycles", "req. to 1st", "req. to k", "total cmp", "total hash"],
-    "retrieval": ["recall@1", "recall@10", "any hit", "cycles", "req. to 1st", "req. to k/2", "req. to k", "reached k"],
+    "default": ["recall@1", "recall@k", "any hit", "cycles", "req. to 1st", "req. to k", "total cmp", "total hash"],
+    "retrieval": ["recall@1", "recall@k", "any hit", "cycles", "req. to 1st", "req. to k/2", "req. to k", "reached k"],
     "cost": ["local cmp", "neighbor cmp", "memory cmp", "total cmp",
              "memory hash", "start-key hash", "graph hash", "total hash", "graph update cmp"],
-    "catapult": ["recall@10", "catapult use", "start-key hit", "start-key in results", "start-key lookups"],
+    "catapult": ["recall@k", "catapult use", "start-key hit", "start-key in results", "start-key lookups"],
     "buckets": [],
     "all": list(COLUMNS),
 }
@@ -361,14 +361,27 @@ def differences(runs) -> pd.DataFrame:
 def window_metrics(runs) -> pd.DataFrame:
     """Load per-window metrics for each selected run and seed.
 
-    Prints the available metric columns for plotting. Requires each run to have
-    ``metrics_windows.jsonl`` in its result directory.
+    Reads ``metrics_windows.jsonl`` when available, otherwise uses the
+    ``windows`` array in ``metrics.json``. Prints available metric columns.
     """
     rows = []
     for run in _as_runs(runs):
         path = run.path / "metrics_windows.jsonl"
         if not path.is_file():
-            raise FileNotFoundError(f"no window metrics for {run!r} at {path}")
+            metrics_path = run.path / "metrics.json"
+            windows = run.metrics.get("windows")
+            if not isinstance(windows, list):
+                raise FileNotFoundError(
+                    f"no window metrics for {run!r}: expected {path} or a "
+                    f"'windows' array in {metrics_path}"
+                )
+            for index, record in enumerate(windows, start=1):
+                if not isinstance(record, dict):
+                    raise ValueError(
+                        f"expected a JSON object at {metrics_path}:windows[{index - 1}]"
+                    )
+                rows.append({**record, "run": run.name, "seed": run.seed})
+            continue
         with path.open(encoding="utf-8") as handle:
             for line_number, line in enumerate(handle, start=1):
                 if not line.strip():
