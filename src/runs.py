@@ -10,12 +10,13 @@ and ``run_manifest.json`` plus ``run.json`` (what was submitted).
     picked = runs.select("tripclick_exp2_*")     # names or wildcards
     runs.summary(picked)                         # one row per run and seed
     runs.summary(picked, "cost")                 # a column preset, or a list of labels
+    runs.summary(picked, mean_seeds=True)         # one mean row per run
     runs.summary(picked, "buckets")              # one row per run, seed, and bucketed structure
     arrays = runs.summary_arrays(picked, ["recall@10", "cycles"])
     runs.differences(picked)                     # settings that differ between them
     windows = runs.window_metrics(picked)        # one row per run, seed, and window
     series = runs.window_arrays(picked, "event_end", "retrieval_recall")
-    runs.plot_windows(windows, "event_end", "retrieval_recall")
+    runs.plot_windows(windows, "event_end", "retrieval_recall", mean_seeds=True)
 """
 
 from __future__ import annotations
@@ -195,18 +196,25 @@ def format_count(value) -> str:
     return f"{value:.0f}"
 
 
-def summary(runs, columns="default", *, raw: bool = False) -> pd.DataFrame:
+def summary(
+    runs, columns="default", *, raw: bool = False, mean_seeds: bool = False
+) -> pd.DataFrame:
     """Summarize metrics, normally one row per (run, seed).
 
     ``runs``: from ``select()``, or a single name/pattern. ``columns``: a preset
     (``default``, ``retrieval``, ``cost``, ``catapult``, ``buckets``, ``all``)
     or a list of labels from ``COLUMNS``. ``buckets`` returns one row per
-    (run, seed, bucketed structure) from ``run_manifest.json``. ``raw=True``
-    keeps plain numbers (sortable) instead of k/M/B strings. Runs without
-    metrics.json yet are listed and left out for metric presets.
+    (run, seed, bucketed structure) from ``run_manifest.json``. With
+    ``mean_seeds=True``, metrics are averaged across finished seeds, returning
+    one row per run (or per run and structure for buckets). ``raw=True`` keeps
+    plain numbers (sortable) instead of k/M/B strings. Runs without metrics.json
+    yet are listed and left out for metric presets.
     """
     if columns == "buckets":
-        return bucket_summary(runs)
+        table = bucket_summary(runs)
+        if mean_seeds and not table.empty:
+            table = table.groupby(level=["run", "structure"], sort=False).mean()
+        return table
     if isinstance(columns, str) and columns not in PRESETS:
         raise KeyError(f"unknown preset {columns!r}; presets: {list(PRESETS)}")
     labels = PRESETS[columns] if isinstance(columns, str) else list(columns)
@@ -225,11 +233,17 @@ def summary(runs, columns="default", *, raw: bool = False) -> pd.DataFrame:
     if table.empty:
         return table
     table.index = pd.MultiIndex.from_tuples(table.index, names=["run", "seed"])
-    table = table.round({label: COLUMNS[label][1] for label in labels})
+    if mean_seeds:
+        table = table.groupby(level="run", sort=False).mean()
+    decimals = {
+        label: max(COLUMNS[label][1], 2) if mean_seeds else COLUMNS[label][1]
+        for label in labels
+    }
+    table = table.round(decimals)
     for label in labels:
         if label in COUNT_COLUMNS and not raw:
             table[label] = table[label].map(format_count)
-        elif COLUMNS[label][1] == 0:
+        elif COLUMNS[label][1] == 0 and not mean_seeds:
             table[label] = table[label].astype("Int64")
     return table
 
@@ -318,14 +332,17 @@ def bucket_summary(runs) -> pd.DataFrame:
     return table[columns]
 
 
-def summary_arrays(runs, columns="default") -> dict[str, np.ndarray]:
+def summary_arrays(
+    runs, columns="default", *, mean_seeds: bool = False
+) -> dict[str, np.ndarray]:
     """Return one NumPy array per summary metric, in ``summary`` row order.
 
-    The arrays include one value per finished (run, seed), with missing metric
-    values represented by ``numpy.nan``. ``columns`` accepts the same presets
-    and labels as ``summary``.
+    By default, arrays include one value per finished (run, seed). With
+    ``mean_seeds=True``, they include one value per run. Missing metric values
+    are represented by ``numpy.nan``. ``columns`` accepts the same presets and
+    labels as ``summary``.
     """
-    table = summary(runs, columns, raw=True)
+    table = summary(runs, columns, raw=True, mean_seeds=mean_seeds)
     return {
         label: table[label].to_numpy(dtype=float, na_value=np.nan)
         for label in table.columns
@@ -450,13 +467,18 @@ def plot_windows(
     x: str,
     y: str,
     *,
+    mean_seeds: bool = False,
     x_label: str | None = None,
     y_label: str | None = None,
     x_range: tuple[float | None, float | None] | None = None,
     y_range: tuple[float | None, float | None] | None = None,
     ax: Axes | None = None,
 ) -> Axes:
-    """Plot a window metric against another, optionally limiting either axis."""
+    """Plot window metrics, optionally averaging across seeds for each run.
+
+    With ``mean_seeds=True``, plots one mean curve per run and shades one
+    standard deviation across seeds at each x value.
+    """
     if windows.empty:
         raise ValueError("no window metrics to plot")
     missing = [column for column in (x, y) if column not in windows.columns]
@@ -467,9 +489,24 @@ def plot_windows(
 
     if ax is None:
         _, ax = plt.subplots()
-    for (run_name, seed), series in windows.groupby(["run", "seed"], sort=False):
-        series = series.sort_values(x)
-        ax.plot(series[x], series[y], label=f"{run_name} / seed {seed}")
+    if mean_seeds:
+        by_seed = windows.groupby(["run", "seed", x], as_index=False, sort=False)[y].mean()
+        for run_name, series in by_seed.groupby("run", sort=False):
+            stats = series.groupby(x, sort=True)[y].agg(["mean", "std"])
+            line, = ax.plot(stats.index, stats["mean"], label=f"{run_name} / mean")
+            has_variance = stats["std"].notna()
+            if has_variance.any():
+                ax.fill_between(
+                    stats.index[has_variance],
+                    (stats["mean"] - stats["std"])[has_variance],
+                    (stats["mean"] + stats["std"])[has_variance],
+                    color=line.get_color(),
+                    alpha=0.2,
+                )
+    else:
+        for (run_name, seed), series in windows.groupby(["run", "seed"], sort=False):
+            series = series.sort_values(x)
+            ax.plot(series[x], series[y], label=f"{run_name} / seed {seed}")
 
     if x_label is not None:
         ax.set_xlabel(x_label)
