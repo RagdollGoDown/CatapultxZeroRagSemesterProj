@@ -9,12 +9,7 @@
   to remove `random_seed=42` from the cell.
 
 - [ ] **Sync the submodules with the recorded commits, then rebuild `catapultpy`.**
-  The superproject records newer submodule commits than the ones checked out:
-  - ZeroRAG `2a42b5f`: the `DocumentIndex` interface and Vamana as the per-peer document DB.
-  - Catapult `21136f3`: Vamana graph construction, editable adjacency graphs, DiskANN, and
-    Vamana bindings.
-
-  The checkout is still at `2d2eb8d` / `2a90df2` (`git submodule status` shows `+`).
+  The submodules moved to the commits that drop the remote catapult and graph-search code.
   Wait until no dataset job is running in tmux, then run:
   ```bash
   git submodule update --recursive

@@ -17,9 +17,8 @@ runai/dev.sh --rebuild  # build + push the image from ./Dockerfile, then restart
 runai/submit.py --list                                  # datasets, setups, defaults
 runai/submit.py synthetic 1_baseline                    # one job
 runai/submit.py synthetic all --seeds 42 43 44          # every setup x every seed
-runai/submit.py tripclick-exp2 start_keys --max-events 50000
 runai/submit.py amazon all --dry-run                    # print the runai commands only
-runai/submit.py tripclick-exp2 vamana --tag beam16      # a variant: tripclick_exp2_vamana_beam16
+runai/submit.py tripclick-exp1 bucket_mem --tag v2      # a variant: tripclick_exp1_bucket_mem_v2
 runai/submit.py uniform-exp1 all                        # exp1's setups on uniformly random data
 runai/submit.py tripclick-exp1-c10 all                  # exp1 rebuilt with T*alpha = 10 (data tripclick_2m_exp1_c10)
 ```
@@ -60,9 +59,9 @@ Every run is stored in `ZeroRAG-data/results/<run name>/seed<N>/`, with run name
 
 | command | run name |
 |---|---|
-| `tripclick-exp2 vamana` | `tripclick_exp2_vamana` |
-| `tripclick-exp2 vamana --max-events 50000` | `tripclick_exp2_vamana_e50000` |
-| `tripclick-exp2 vamana --tag beam16` | `tripclick_exp2_vamana_beam16` |
+| `tripclick-exp1 bucket_mem` | `tripclick_exp1_bucket_mem` |
+| `tripclick-exp1 bucket_mem --max-events 50000` | `tripclick_exp1_bucket_mem_e50000` |
+| `tripclick-exp1 bucket_mem --tag v2` | `tripclick_exp1_bucket_mem_v2` |
 | `synthetic 1_baseline` | `synthetic_1_baseline_e1000` (`_t<N>` for a trace seed other than 0) |
 | `amazon 1_baseline --aggregate-peers 500` | `amazon_agg500_1_baseline` |
 | `uniform-exp1 bucket_mem` | `uniform_exp1_bucket_mem` |
@@ -75,7 +74,10 @@ Results are never replaced by accident: submitting a run and seed that already h
 a `metrics.json` is refused, both by `submit.py` (when the NFS share is mounted) and
 by the job itself. Pass `--overwrite` to replace them, or `--tag` for a variant.
 
-`src/results.ipynb` reads runs back by name (`runs.select("tripclick_exp2_*")`).
+`src/results.ipynb` reads runs back by name (`runs.select("tripclick_exp1_*")`).
+It still reads older runs of removed setups, such as `tripclick_exp2_*` and
+`synthetic_4_start_keys`. To run those setups again, check out commit `233faec`
+with its submodules.
 
 ### Moving old results
 
@@ -89,11 +91,10 @@ runai/migrate_results.py --apply   # move them, leaving a link at each old path
 
 | dataset          | data                                                  | setups |
 |------------------|-------------------------------------------------------|--------|
-| `synthetic`      | `ZeroRAG…/data/synthetic_large` (shuffled trace from `src/lab.ipynb`) | `1_baseline` … `5_baseline_vamana` |
-| `amazon`         | `ZeroRAG-data/data/amazon/electronics/aggregate_<N>`  | same five |
+| `synthetic`      | `ZeroRAG…/data/synthetic_large` (shuffled trace from `src/lab.ipynb`) | `1_baseline`, `3_bucket_routing` |
+| `amazon`         | `ZeroRAG-data/data/amazon/electronics/aggregate_<N>`  | same two |
 | `tripclick-exp1` | `ZeroRAG-data/data/tripclick_2m_exp1`                 | `linear_memory`, `bucket_memory` |
 | `tripclick-exp1-hot-r<R>` | `ZeroRAG-data/data/tripclick_2m_exp1_hot_r<R>`, R in 1, 5, 10, 25, 50 (`install_datasets.py tripclick-variant --hot-topic random --hot-holders <R>`) | `linear_mem`, `bucket_mem`, `bucket_mem_xl` (shared with `tripclick-exp1`) |
-| `tripclick-exp2` | `ZeroRAG-data/data/tripclick_2m_exp2`                 | `vamana`, `local_catapults`, `start_keys`, `skc_ppeer`, `skc_ppeer_near` |
 | `uniform-exp1`   | `ZeroRAG-data/data/uniform_exp1` (`install_datasets.py uniform --like tripclick_2m_exp1 --name uniform_exp1`) | `linear_mem`, `bucket_mem`, `bucket_mem_xl` (shared with `tripclick-exp1`) |
 
 ### Adding a dataset or a setup
