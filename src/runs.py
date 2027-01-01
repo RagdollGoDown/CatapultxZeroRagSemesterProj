@@ -153,7 +153,8 @@ def catalog(pattern: str = "*", root: Path | None = None) -> pd.DataFrame:
 
 
 # --- Summary table -----------------------------------------------------------------
-# label -> (metrics.json key, decimals)
+# label -> (metrics.json key, decimals). The start-key, graph and catapult labels only
+# exist in runs made before the remote-catapult code was removed; newer runs show blanks.
 COLUMNS = {
     "executed": ("executed_queries", 0),
     "recall@1": ("overall_recall", 6),

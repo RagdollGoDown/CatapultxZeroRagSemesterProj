@@ -6,16 +6,16 @@ simulation flags defined here; a dataset only adds its paths, extra flags and
 its table of setups.
 
 Results go to ZeroRAG-data/results/<run name>/seed<N>/, where the run name is
-<dataset>_<setup>[_e<max events>][_<tag>], e.g. tripclick_exp2_vamana. Existing
+<dataset>_<setup>[_e<max events>][_<tag>], e.g. tripclick_exp1_bucket_mem. Existing
 results are never replaced unless --overwrite is given. src/results.ipynb reads
 them back by run name.
 
     runai/submit.py --list
     runai/submit.py synthetic 1_baseline
     runai/submit.py synthetic all --seeds 42 43 44 --max-events 1000
-    runai/submit.py amazon 2_local_catapult --dry-run
-    runai/submit.py tripclick-exp2 all --memory 24G
-    runai/submit.py tripclick-exp2 vamana --tag beam16   # -> tripclick_exp2_vamana_beam16
+    runai/submit.py amazon 3_bucket_routing --dry-run
+    runai/submit.py tripclick-exp1 all --memory 24G
+    runai/submit.py tripclick-exp1 bucket_mem --tag v2   # -> tripclick_exp1_bucket_mem_v2
     runai/submit.py tripclick-exp1 linear_mem --advertisement-size 0   # -> tripclick_exp1_linear_mem_adv0
     runai/submit.py uniform-exp1 all                    # -> uniform_exp1_linear_mem, ...
 
@@ -56,7 +56,6 @@ COMMON_SIMULATION_ARGUMENTS = [
     "--local-hit-mode", "search",
     "--local-search-k", "10",
     "--max-cycles", "50",
-    "--graph-beam-width", "8",
 ]
 
 
@@ -146,7 +145,7 @@ class Dataset:
     metrics_window: int = 1000  # set from the CLI / submit(), same for every dataset
 
     def run_name(self, setup: str, tag: str | None = None) -> str:
-        """The folder under results/, e.g. tripclick_exp2_vamana or synthetic_1_baseline_e1000."""
+        """The folder under results/, e.g. tripclick_exp1_bucket_mem or synthetic_1_baseline_e1000."""
         events = f"_e{self.max_events}" if self.max_events else ""
         return f"{self.name_prefix}_{setup}{events}{self.name_suffix}" + (f"_{tag}" if tag else "")
 
@@ -157,7 +156,7 @@ def synthetic(paths: Paths, options: Options) -> Dataset:
     trace = f"{data_dir}/metadata_shuffled_all_seed{options.trace_seed}.csv.gz"
     return Dataset(
         name="synthetic",
-        description="synthetic_large; matches the 'Simulations: the 5 setups' cells in src/lab.ipynb",
+        description="synthetic_large: linear vs bucketed routed-query memory",
         name_prefix="synthetic",
         name_suffix=f"_t{options.trace_seed}" if options.trace_seed else "",
         data_dir=data_dir,
@@ -171,17 +170,12 @@ def synthetic(paths: Paths, options: Options) -> Dataset:
             "--relevant-docs-by-qid", f"{data_dir}/relevant_doc_ids_by_qid.json.gz",
         ],
         setups={
-            "1_baseline": ["--document-index", "linear", "--routed-query-memory", "linear"],
-            "2_local_catapult": ["--document-index", "vamana_catapults", "--routed-query-memory", "linear"],
+            # Numbers kept from the original five setups, so names match older results.
+            "1_baseline": ["--routed-query-memory", "linear"],
             "3_bucket_routing": [
-                "--document-index", "linear", "--routed-query-memory", "catapult_buckets",
+                "--routed-query-memory", "catapult_buckets",
                 "--catapult-num-hash", "8", "--catapult-bucket-capacity", "40",
             ],
-            "4_start_keys": [
-                "--document-index", "vamana", "--routed-query-memory", "linear",
-                "--start-key-cache", "catapult_buckets",
-            ],
-            "5_baseline_vamana": ["--document-index", "vamana", "--routed-query-memory", "linear"],
         },
         max_events=max_events,
         cpu="1", cpu_limit="2", memory="4G", memory_limit="8G",
@@ -220,9 +214,8 @@ def amazon(paths: Paths, options: Options) -> Dataset:
     )
 
 
-# exp1 compares routed-query memories with ~50 docs per peer: below the graph
-# size, so an exact scan in every setup. Shared by every dataset that runs exp1.
-EXP1_ARGUMENTS = ["--document-index", "linear"]
+# exp1 compares routed-query memories with ~50 docs per peer. Shared by every
+# dataset that runs exp1.
 EXP1_SETUPS: dict[str, list[str]] = {
     "linear_mem": ["--routed-query-memory", "linear", "--max-routed-queries", "100"],
     "bucket_mem": [
@@ -238,8 +231,8 @@ TRIPCLICK_ADVERTISEMENT_SIZE = 32
 def exp1_setups() -> dict[str, list[str]]:
     return {setup: list(arguments) for setup, arguments in EXP1_SETUPS.items()}
 
-def tripclick(experiment: str, variant: str = "", hot: bool = False) -> Callable[[Paths, Options], Dataset]:
-    """exp1 compares routed-query memories, exp2 document indexes (tripclick_plan.md).
+def tripclick_exp1(variant: str = "", hot: bool = False) -> Callable[[Paths, Options], Dataset]:
+    """exp1 compares routed-query memories (tripclick_plan.md).
 
     ``variant`` picks a rebuilt dataset (install_datasets.py tripclick-variant),
     e.g. "50k_k30" -> data tripclick_2m_exp1_50k_k30, runs tripclick_exp1_50k_k30_<setup>.
@@ -250,26 +243,11 @@ def tripclick(experiment: str, variant: str = "", hot: bool = False) -> Callable
     suffix = f"_{variant}" if variant else ""
 
     def build(paths: Paths, options: Options) -> Dataset:
-        data_dir = f"{paths.data_root}/tripclick_2m_{experiment}{suffix}"
-        if experiment == "exp1":
-            description = "TripClick exp1: routed-query memory, ~50 docs per peer"
-            extra = EXP1_ARGUMENTS
-            setups = exp1_setups()
-        else:
-            description = "TripClick exp2: document index, ~2,000 docs per peer, linear memory 1000"
-            extra = ["--routed-query-memory", "linear", "--max-routed-queries", "1000"]
-            setups = {
-                "vamana": ["--document-index", "vamana"],
-                "local_catapults": ["--document-index", "vamana_catapults"],
-                "start_keys": ["--document-index", "vamana", "--start-key-cache", "catapult_buckets"],
-                "skc_ppeer": ["--document-index", "vamana", "--start-key-cache", "per_peer"],
-                "skc_ppeer_near": [
-                    "--document-index", "vamana", "--start-key-cache", "per_peer_nearest",
-                ],
-            }
+        data_dir = f"{paths.data_root}/tripclick_2m_exp1{suffix}"
+        description = "TripClick exp1: routed-query memory, ~50 docs per peer"
         max_events = 0 if options.max_events is None else options.max_events
         if variant:
-            description += f" (variant {variant}, data tripclick_2m_{experiment}{suffix})"
+            description += f" (variant {variant}, data tripclick_2m_exp1{suffix})"
         query_log = ["--query-log-mode", "window"]
         if hot:
             description += (
@@ -281,19 +259,18 @@ def tripclick(experiment: str, variant: str = "", hot: bool = False) -> Callable
             # topic_metrics.json with hot vs other totals.
             query_log = ["--query-log-mode", "full", "--topic-metadata", f"{data_dir}/query_topics.csv.gz"]
         return Dataset(
-            name=f"tripclick-{experiment}{suffix.replace('_', '-')}",
+            name=f"tripclick-exp1{suffix.replace('_', '-')}",
             description=(
                 f"{description}. Only peers that query within --max-events join, "
-                "so use 0 (all) or a prefix where every peer queries (exp2: 50000)"
+                "so use 0 (all) or a prefix where every peer queries"
             ),
-            name_prefix=f"tripclick_{experiment}{suffix}",
+            name_prefix=f"tripclick_exp1{suffix}",
             data_dir=data_dir,
             arguments=[
                 "--dataset", "tripclick", "--tripclick-dir", data_dir,
                 *query_log,
-                *extra,
             ],
-            setups=setups,
+            setups=exp1_setups(),
             max_events=max_events,
             advertisement_size=TRIPCLICK_ADVERTISEMENT_SIZE,
             cpu="2", cpu_limit="4", memory="16G", memory_limit="32G",
@@ -319,7 +296,6 @@ def uniform_exp1(paths: Paths, options: Options) -> Dataset:
         arguments=[
             "--dataset", "uniform", "--uniform-dir", data_dir,
             "--query-log-mode", "window",
-            *EXP1_ARGUMENTS,
         ],
         setups=exp1_setups(),
         max_events=0 if options.max_events is None else options.max_events,
@@ -336,14 +312,13 @@ HOT_TOPIC_HOLDERS = (1, 5, 10, 25, 50)
 DATASETS: dict[str, Callable[[Paths, Options], Dataset]] = {
     "synthetic": synthetic,
     "amazon": amazon,
-    "tripclick-exp1": tripclick("exp1"),
-    "tripclick-exp1-k30": tripclick("exp1", "k30"),  # original 10k-peer exp1 with relevant_k = 30
-    "tripclick-exp1-50k-k30": tripclick("exp1", "50k_k30"),
-    "tripclick-exp1-c5": tripclick("exp1", "c5"),  # topic concentration T*alpha = 5
-    "tripclick-exp1-c10": tripclick("exp1", "c10"),  # topic concentration T*alpha = 10
-    "tripclick-exp1-c20": tripclick("exp1", "c20"),  # topic concentration T*alpha = 20
-    **{f"tripclick-exp1-hot-r{holders}": tripclick("exp1", f"hot_r{holders}", hot=True) for holders in HOT_TOPIC_HOLDERS},
-    "tripclick-exp2": tripclick("exp2"),
+    "tripclick-exp1": tripclick_exp1(),
+    "tripclick-exp1-k30": tripclick_exp1("k30"),  # original 10k-peer exp1 with relevant_k = 30
+    "tripclick-exp1-50k-k30": tripclick_exp1("50k_k30"),
+    "tripclick-exp1-c5": tripclick_exp1("c5"),  # topic concentration T*alpha = 5
+    "tripclick-exp1-c10": tripclick_exp1("c10"),  # topic concentration T*alpha = 10
+    "tripclick-exp1-c20": tripclick_exp1("c20"),  # topic concentration T*alpha = 20
+    **{f"tripclick-exp1-hot-r{holders}": tripclick_exp1(f"hot_r{holders}", hot=True) for holders in HOT_TOPIC_HOLDERS},
     "uniform-exp1": uniform_exp1,
 }
 
@@ -550,7 +525,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--advertisement-size", type=int,
                         help="docs each peer advertises to its neighbors; 0 = no advertisements "
                              "(default: the dataset's, see --list); other values add _adv<N> to the run name")
-    parser.add_argument("--tag", help="suffix for the run name, e.g. beam16 -> tripclick_exp2_vamana_beam16")
+    parser.add_argument("--tag", help="suffix for the run name, e.g. v2 -> tripclick_exp1_bucket_mem_v2")
     parser.add_argument("--overwrite", action="store_true", help="replace existing results of the same run and seed")
     parser.add_argument("--cpu")
     parser.add_argument("--cpu-limit")
