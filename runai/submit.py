@@ -218,6 +218,10 @@ def amazon(paths: Paths, options: Options) -> Dataset:
 # dataset that runs exp1.
 EXP1_SETUPS: dict[str, list[str]] = {
     "linear_mem": ["--routed-query-memory", "linear", "--max-routed-queries", "100"],
+    # Smaller linear memories: 20 entries, and 6 = one bucket's capacity, the same
+    # number of entries a bucket_mem lookup compares against.
+    "lin_mem_small": ["--routed-query-memory", "linear", "--max-routed-queries", "20"],
+    "lin_mem_tiny": ["--routed-query-memory", "linear", "--max-routed-queries", "6"],
     "bucket_mem": [
         "--routed-query-memory", "catapult_buckets",
         "--catapult-num-hash", "4", "--catapult-bucket-capacity", "6",
@@ -251,8 +255,8 @@ def tripclick_exp1(variant: str = "", hot: bool = False) -> Callable[[Paths, Opt
         query_log = ["--query-log-mode", "window"]
         if hot:
             description += (
-                ". Hot-topic burst at 40-60% of the trace: keep --max-events 0. Build it with the "
-                "'TripClick hot topic' cell of src/install_datasets.ipynb. Writes query_log.jsonl "
+                ". Hot-topic burst (window in the dataset's summary, 40-60% for hot_r<R>): keep "
+                "--max-events 0. Build it with install_datasets.py tripclick-variant --hot-topic. Writes query_log.jsonl "
                 "(about 1.5 KB per query) instead of metrics_windows.jsonl"
             )
             # Every query's result plus its phase / hot label (query_topics.csv.gz), and
@@ -308,6 +312,11 @@ def uniform_exp1(paths: Paths, options: Options) -> Dataset:
 # R, the peers holding the hot topic's documents, of each hot-topic dataset
 # tripclick_2m_exp1_hot_r<R> (src/install_datasets.ipynb, "TripClick hot topic").
 HOT_TOPIC_HOLDERS = (1, 5, 10, 25, 50)
+# Hot-topic datasets with a chosen topic: tripclick_2m_exp1_hot_t<topic>_f<fraction>, e.g.
+# topic 742, 10 holders, burst over 40-80% of the trace with 80% hot queries:
+#   install_datasets.py tripclick-variant --source tripclick_2m_exp1 --name tripclick_2m_exp1_hot_t742_f08 \
+#       --hot-topic 742 --hot-holders 10 --hot-start-fraction 0.4 --hot-end-fraction 0.8 --hot-query-fraction 0.8
+HOT_TOPIC_VARIANTS = ("hot_t742_f08",)
 
 DATASETS: dict[str, Callable[[Paths, Options], Dataset]] = {
     "synthetic": synthetic,
@@ -319,6 +328,7 @@ DATASETS: dict[str, Callable[[Paths, Options], Dataset]] = {
     "tripclick-exp1-c10": tripclick_exp1("c10"),  # topic concentration T*alpha = 10
     "tripclick-exp1-c20": tripclick_exp1("c20"),  # topic concentration T*alpha = 20
     **{f"tripclick-exp1-hot-r{holders}": tripclick_exp1(f"hot_r{holders}", hot=True) for holders in HOT_TOPIC_HOLDERS},
+    **{f"tripclick-exp1-{variant.replace('_', '-')}": tripclick_exp1(variant, hot=True) for variant in HOT_TOPIC_VARIANTS},
     "uniform-exp1": uniform_exp1,
 }
 
