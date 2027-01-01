@@ -17,11 +17,15 @@ and ``run_manifest.json`` plus ``run.json`` (what was submitted).
     windows = runs.window_metrics(picked)        # one row per run, seed, and window
     series = runs.window_arrays(picked, "event_end", "retrieval_recall")
     runs.plot_windows(windows, "event_end", "retrieval_recall", mean_seeds=True)
+    runs.topic_summary(hot_runs, "non_focus_topic")
+    other_queries = runs.topic_window_metrics(hot_runs, "non_focus_topic")
 """
 
 from __future__ import annotations
 
+import csv
 import difflib
+import gzip
 import json
 import os
 from dataclasses import dataclass
@@ -414,6 +418,169 @@ def window_metrics(runs) -> pd.DataFrame:
     if not windows.empty:
         axes = [column for column in windows.columns if column not in {"run", "seed", "skipped_by_reason"}]
         print("Available window axes:", ", ".join(axes))
+    return windows
+
+
+def topic_summary(runs, group: str = "non_focus_topic") -> pd.DataFrame:
+    """Load the recorded aggregate summary for a hot-topic query group."""
+    if group not in {"focus_topic", "non_focus_topic"}:
+        raise ValueError(f"group must be 'focus_topic' or 'non_focus_topic', got {group!r}")
+
+    rows = []
+    for run in _as_runs(runs):
+        path = run.path / "topic_metrics.json"
+        payload = _read_json(path)
+        metrics = payload.get(group)
+        if not isinstance(metrics, dict):
+            raise FileNotFoundError(f"no {group!r} topic metrics in {path}")
+        rows.append({"run": run.name, "seed": run.seed, **metrics})
+    if not rows:
+        return pd.DataFrame()
+    return pd.DataFrame(rows).set_index(["run", "seed"])
+
+
+def topic_window_metrics(runs, group: str = "non_focus_topic") -> pd.DataFrame:
+    """Recompute query-level window metrics for a topic-metadata group.
+
+    Requires a full ``query_log.jsonl`` and topic metadata from the run
+    manifest. Window rows contain only windows with executed queries.
+    """
+    group_flags = {
+        "focus_topic": True,
+        "non_focus_topic": False,
+    }
+    if group not in group_flags:
+        raise ValueError(f"group must be one of {list(group_flags)}, got {group!r}")
+
+    metric_fields = {
+        "avg_cycles": "cycles_used",
+        "avg_routed_query_memory_comparisons": "routed_query_memory_comparisons",
+        "avg_routed_query_memory_hash_dot_products": "routed_query_memory_hash_dot_products",
+        "avg_total_vector_comparisons": "total_vector_comparisons",
+    }
+    rows = []
+
+    for run in _as_runs(runs):
+        topic_metrics_path = run.path / "topic_metrics.json"
+        topic_metrics = _read_json(topic_metrics_path)
+        if group not in topic_metrics:
+            raise FileNotFoundError(
+                f"no {group!r} topic metrics in {topic_metrics_path}"
+            )
+
+        query_log_path = Path(run.metrics.get("query_log_path") or run.path / "query_log.jsonl")
+        if not query_log_path.is_file():
+            query_log_path = run.path / "query_log.jsonl"
+        if run.metrics.get("query_log_mode") != "full" or not query_log_path.is_file():
+            raise FileNotFoundError(
+                f"{run!r} needs query_log_mode='full' and query_log.jsonl to plot "
+                f"{group} windows"
+            )
+
+        metadata_value = run.manifest.get("topic_metadata")
+        if not metadata_value:
+            raise FileNotFoundError(f"no topic_metadata in {run.path / 'run_manifest.json'}")
+        metadata_path = Path(metadata_value)
+        if not metadata_path.is_file():
+            raise FileNotFoundError(f"topic metadata file not found: {metadata_path}")
+
+        topic_id = run.manifest.get("topic_metrics_topic_id")
+        open_metadata = gzip.open if metadata_path.suffix == ".gz" else open
+        with open_metadata(metadata_path, "rt", newline="", encoding="utf-8") as handle:
+            reader = csv.DictReader(handle)
+            fields = set(reader.fieldnames or [])
+            if "qid" not in fields:
+                raise ValueError(f"{metadata_path} must contain a qid column")
+            if topic_id is None and "is_drift_topic" not in fields:
+                raise ValueError(
+                    f"{metadata_path} must contain 'is_drift_topic' when no topic id is set"
+                )
+            if topic_id is not None and "generated_topic" not in fields:
+                raise ValueError(
+                    f"{metadata_path} must contain generated_topic when a topic id is set"
+                )
+            query_flags = {}
+            for record in reader:
+                query_id = int(record["qid"])
+                if topic_id is not None:
+                    query_flags[query_id] = int(record["generated_topic"]) == int(topic_id)
+                else:
+                    value = record["is_drift_topic"].strip().casefold()
+                    if value not in {"true", "false", "1", "0", "yes", "no"}:
+                        raise ValueError(
+                            f"invalid is_drift_topic value {record['is_drift_topic']!r} "
+                            f"for qid {query_id} in {metadata_path}"
+                        )
+                    query_flags[query_id] = value in {"true", "1", "yes"}
+
+        window_size = run.info.get("metrics_window") or run.manifest.get("metrics_window")
+        if not isinstance(window_size, int) or window_size <= 0:
+            raise ValueError(f"invalid metrics_window for {run!r}: {window_size!r}")
+
+        windows = {}
+        with query_log_path.open(encoding="utf-8") as handle:
+            for line_number, line in enumerate(handle, start=1):
+                if not line.strip():
+                    continue
+                try:
+                    query = json.loads(line)
+                except json.JSONDecodeError as exc:
+                    raise ValueError(f"invalid JSON at {query_log_path}:{line_number}") from exc
+                if not isinstance(query, dict):
+                    raise ValueError(f"expected a JSON object at {query_log_path}:{line_number}")
+                query_id = int(query["query_id"])
+                if query_id not in query_flags:
+                    raise ValueError(
+                        f"query id {query_id} is missing from {metadata_path}"
+                    )
+                if query_flags[query_id] != group_flags[group]:
+                    continue
+
+                event_index = int(query["event_index"])
+                window_index = event_index // window_size
+                window = windows.setdefault(window_index, {
+                    "window_index": window_index,
+                    "executed_queries": 0,
+                    "successes": 0,
+                    "available_relevant_doc_count": 0,
+                    "retrieved_relevant_doc_count": 0,
+                    **{field: 0 for field in metric_fields.values()},
+                })
+                window["executed_queries"] += 1
+                window["successes"] += int(query.get("result") == "+")
+                window["available_relevant_doc_count"] += query.get(
+                    "available_relevant_doc_count", 0
+                )
+                window["retrieved_relevant_doc_count"] += query.get(
+                    "retrieved_relevant_doc_count", 0
+                )
+                for field in metric_fields.values():
+                    window[field] += query.get(field, 0)
+
+        for window in windows.values():
+            executed = window["executed_queries"]
+            result = {
+                "run": run.name,
+                "seed": run.seed,
+                "window_index": window["window_index"],
+                "executed_queries": executed,
+                "recall": window["successes"] / executed,
+                "retrieval_recall": (
+                    window["retrieved_relevant_doc_count"]
+                    / window["available_relevant_doc_count"]
+                    if window["available_relevant_doc_count"]
+                    else 0.0
+                ),
+            }
+            result.update({
+                label: window[field] / executed
+                for label, field in metric_fields.items()
+            })
+            rows.append(result)
+
+    windows = pd.DataFrame(rows)
+    if not windows.empty:
+        windows = windows.sort_values(["run", "seed", "window_index"], kind="stable").reset_index(drop=True)
     return windows
 
 
