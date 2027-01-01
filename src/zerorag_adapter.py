@@ -20,10 +20,6 @@ from pathlib import Path
 from typing import Mapping, Sequence
 
 
-DOCUMENT_INDEXES = ("linear", "vamana", "vamana_catapults")
-"""Values of ``run_simulation.py --document-index``; the graph ones need catapultpy."""
-
-
 class ZeroRagAdapterError(RuntimeError):
     """Raised when a ZeroRAG command cannot be prepared or completed."""
 
@@ -429,19 +425,10 @@ class ZeroRagAdapter:
     def run_simulation(
         self,
         arguments: Sequence[str] = (),
-        *,
-        document_index: str | None = None,
     ) -> CommandResult:
-        """Run ZeroRAG's main simulation entry point.
+        """Run ZeroRAG's main simulation entry point."""
 
-        ``document_index`` selects how peers search their owned documents (one
-        of ``DOCUMENT_INDEXES``); unset keeps the script's default (``linear``).
-        """
-
-        return self._run(
-            "experiments/run_simulation.py",
-            _with_document_index(arguments, document_index),
-        )
+        return self._run("experiments/run_simulation.py", arguments)
 
     def run_lsh_simulation(self, arguments: Sequence[str] = ()) -> CommandResult:
         """Run the LSH simulation entry point."""
@@ -545,27 +532,7 @@ class ZeroRagAdapter:
     def run_aol_simulation(
             self,
             arguments: Sequence[str] = (),
-            *,
-            document_index: str | None = None,
     ) -> CommandResult:
         """Run the AOL simulation entry point."""
 
-        return self.run_simulation(arguments, document_index=document_index)
-
-
-def _with_document_index(
-    arguments: Sequence[str],
-    document_index: str | None,
-) -> list[str]:
-    if document_index is None:
-        return list(arguments)
-    if document_index not in DOCUMENT_INDEXES:
-        raise ZeroRagAdapterError(
-            f"Unknown document_index {document_index!r}; "
-            f"expected one of {', '.join(DOCUMENT_INDEXES)}"
-        )
-    if "--document-index" in arguments:
-        raise ZeroRagAdapterError(
-            "Pass document_index or --document-index in arguments, not both"
-        )
-    return [*arguments, "--document-index", document_index]
+        return self.run_simulation(arguments)
